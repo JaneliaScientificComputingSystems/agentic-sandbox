@@ -3,6 +3,18 @@
 Newest first. Behaviour changes only; see `git log` for everything else, including the test results
 behind each change.
 
+## 2026-11-30
+
+- **Array jobs through csub.** With a csub that has array jobs, the in-sandbox README
+  (`$SANDBOX_README`) of a `--csub` run now describes `csub submit --array N`, the size limit
+  from the policy, and where each element's output goes. With an older csub the text is
+  unchanged.
+- **Laptop instruction files** (`config/AGENTS.md`, `AGENTS-podman.md`, `CLAUDE.md`): a new
+  item tells the agent to submit one array job for many runs of one command, when the
+  sandbox's description mentions array jobs.
+- Both test suites run an array of two from inside the sandbox when the installed csub has
+  `--array`.
+
 ## 2026-11-25
 
 - **`--host-net`** (both wrappers): for one worker of a multi-node LSF job, started once per

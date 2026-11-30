@@ -1325,6 +1325,9 @@ if qs:
         print(f"    - {n}: {q.get('mem_per_slot_mb')} MB per slot, max walltime {q.get('max_walltime_min')} min{g}")
 print(f"  - limits: max {lim.get('max_slots')} slots, {lim.get('max_gpus')} GPUs, {lim.get('max_walltime_min')} min walltime, {lim.get('max_pending_per_session') or 'unlimited'} pending jobs per session, est. cost cap ${lim.get('max_estimated_cost_usd')} per job")
 print("  - memory is requested as slots: slots = max(cpus, ceil(mem / mem_per_slot)); the cluster ignores any other memory request")
+if lim.get("max_array_size"):
+    print(f"  - array jobs: `csub submit --array N [--array-concurrent M] ... -- <command>` runs the command N times as ONE job (N up to {lim['max_array_size']}), with CSUB_ARRAY_INDEX = 1..N in each run; --array-concurrent M runs at most M at once. For many runs of one command use one array, not many jobs.")
+    print("    `csub status <id>` gives the counts and the failed elements; each element's output is in <cwd>/.csub/jobs/<id>/<index>/ (`csub logs <id> --index I`). The cost cap counts all elements together.")
 PY
       fi
     else

@@ -288,6 +288,7 @@ cd /groups/<your-allowed-root>/project
   --allow api.anthropic.com --allow claude.ai --allow platform.claude.com -- claude
 # inside:  csub probe · csub submit --walltime 30 [--gpus 1 -q gpu_l4] [--wait] -- python train.py
 #          csub status · csub logs <id> · csub kill <id>     (output: <cwd>/.csub/jobs/<id>/stdout)
+#          csub submit --array 50 --walltime 30 -- python run.py   (one job; CSUB_ARRAY_INDEX is 1..50)
 ```
 
 Verified live on both wrappers: probe, submit with wait (child in its own container on another node),

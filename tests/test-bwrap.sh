@@ -300,6 +300,12 @@ s_17() {
     OUT=$(cd "$CW" && SANDBOX_RECORD=on "$SANDBOX_RUN" --csub -- bash -c 'exit 7' >/dev/null 2>&1; echo "rc=$?")
     check "--csub with the record on and no job submitted: exit status kept" "$OUT" "rc=7"
     check "--csub with the record on: no broker left behind" "$(brokers)" "$BASE_BROKERS"
+    # Array jobs, with a csub that has them: the README says so, and an array run from inside
+    # gives each element its own output.
+    if csub submit --help 2>&1 | grep -q -- --array; then
+      OUT=$(cd "$CW" && "$SANDBOX_RUN" --csub -- bash -c 'grep -c "array jobs: " "$SANDBOX_README"; csub submit --array 2 --walltime 5 --wait --name t17a -- sh -c "echo el-\$CSUB_ARRAY_INDEX" >/dev/null 2>&1; echo "rc=$?"; cat .csub/jobs/*/[12]/stdout 2>/dev/null | sort | tr "\n" " "' 2>&1 | tr '\n' ' ')
+      check "--csub: README names array jobs, and an array of 2 ran with one output per element" "$OUT" "1 rc=0 el-1 el-2 "
+    fi
     if csub-broker --help 2>&1 | grep -q -- --envelope-mount; then
       # A directory under the same allowed root that the sandbox does not mount: the policy would
       # accept the claim, the envelope must not (rc 3; without the envelope this exits 0).

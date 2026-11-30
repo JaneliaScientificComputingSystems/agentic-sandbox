@@ -28,6 +28,13 @@ All computation, compilation and installation happens on the cluster, never on t
   often than that and hold a job slot while they wait.
   Run "ssh janelia-agent 'csub probe'" to see the queues and limits.
   Run "ssh janelia-agent 'csub submit -h'" for all options.
+- For many runs of one command (a parameter sweep, one run per input file), submit ONE array
+  job, not many jobs. Do this only when the sandbox's description mentions array jobs:
+  ssh janelia-agent 'csub submit --array N --cpus C --walltime MIN -q short -- <command>'
+  The command runs N times with CSUB_ARRAY_INDEX set to 1..N: use it to pick the input.
+  It is one job id. csub status JOBID shows how many elements are done and which failed,
+  and each element has its own output: ssh janelia-agent 'csub logs JOBID --index I'.
+  Add --array-concurrent M to run at most M elements at a time.
 - To put a file on the cluster, write it there through ssh, or copy it with:
   scp FILE janelia-agent:<project directory>/FILE
 - This laptop has internet access and the cluster has almost none. When the cluster cannot

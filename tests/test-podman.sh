@@ -304,6 +304,12 @@ s_13() {
     OUT=$(SANDBOX_RECORD=on "$PODMAN_RUN" --csub --rw "$CW" -- bash -c 'exit 7' >/dev/null 2>&1; echo "rc=$?")
     check "--csub with the record on and no job submitted: exit status kept" "$OUT" "rc=7"
     check "--csub with the record on: no broker left behind" "$(brokers)" "$BASE_BROKERS"
+    # Array jobs, with a csub that has them: the README says so, and an array run from inside
+    # gives each element its own output.
+    if csub submit --help 2>&1 | grep -q -- --array; then
+      OUT=$("$PODMAN_RUN" --csub --rw "$CW" -- bash -c 'cd '"$CW"' && grep -c "array jobs: " "$SANDBOX_README"; csub submit --array 2 --walltime 5 --wait --name t13a -- sh -c "echo el-\$CSUB_ARRAY_INDEX" >/dev/null 2>&1; echo "rc=$?"; cat .csub/jobs/*/[12]/stdout 2>/dev/null | sort | tr "\n" " "' 2>&1 | tail -3 | tr '\n' ' ')
+      check "--csub: README names array jobs, and an array of 2 ran with one output per element" "$OUT" "1 rc=0 el-1 el-2 "
+    fi
     if csub-broker --help 2>&1 | grep -q -- --envelope-mount; then
       mkdir -p "$DECOY"
       OUT=$("$PODMAN_RUN" --csub --rw "$CW" -- bash -c "cd $CW && CSUB_MOUNTS=$CW:rw,$DECOY:rw csub submit --walltime 5 -- true >/dev/null 2>&1; echo \$?" 2>&1 | tail -1)
