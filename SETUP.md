@@ -378,3 +378,46 @@ agent-ssh 0` for the ssh sessions, and for the jobs it submitted the line below.
 ```bash
 bjobs -noheader -o 'jobid job_group' | awk -v g="/csub/$USER/" 'index($2,g)==1 {print $1}' | xargs -r bkill
 ```
+
+
+## 9. Updating an existing setup
+
+New features arrive in three places: the wrappers, csub, and the instruction file on the laptop.
+Array jobs (`csub submit --array`) and multi-node jobs (`csub submit --nodes`) need all three to be
+current. `CLUSTER` steps run on the cluster as yourself, `LAPTOP` steps in a terminal on the laptop.
+
+1. `CLUSTER`: update the wrappers and csub.
+
+```bash
+cd ~/agentic-sandbox && git pull
+cd ~/csub && git pull && ~/.venvs/csub/bin/pip install .
+```
+
+2. `CLUSTER`: write the csub policy again, with the same options you gave the first time and
+   `--replace`. The script starts from csub's current sample, so the new policy has the current
+   queues and limits, the multi-node queues among them.
+
+```bash
+"$SANDBOX"/csub-policy.sh --bwrap --rw $PROJECT --replace   # plus every other option you gave before
+```
+
+   If you no longer know the options: the directories are in `allowed_roots` and `readonly_roots`
+   and the hosts in `allowed_hosts`, at the top of `~/.config/csub/broker.toml`.
+
+3. `LAPTOP` (only with an agent on your laptop, §8): fetch the instruction file again, in the
+   directory where you start the agent. Use the line that matches your setup:
+
+```bash
+RAW=https://raw.githubusercontent.com/JaneliaScientificComputingSystems/agentic-sandbox/main/config
+cd ~/claude-cluster && curl -fsSL $RAW/CLAUDE.md -o CLAUDE.md           # Claude Code, bwrap
+cd ~/claude-cluster && curl -fsSL $RAW/AGENTS-podman.md -o CLAUDE.md    # Claude Code, podman
+cd ~/codex-cluster && curl -fsSL $RAW/AGENTS.md -o AGENTS.md            # Codex, bwrap
+cd ~/codex-cluster && curl -fsSL $RAW/AGENTS-podman.md -o AGENTS.md     # Codex, podman
+```
+
+   This overwrites the file. If you added lines of your own, save a copy first and add them back.
+   Then start a new agent session: a running one keeps the instructions it started with.
+
+Nothing changes in `~/.ssh/authorized_keys`, the ssh alias or the agent's permissions. To check,
+ask the agent to run `ssh janelia-agent 'cat $SANDBOX_README'`: the description should mention
+array jobs and, when your policy has such queues, multi-node jobs.

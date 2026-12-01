@@ -3,6 +3,18 @@
 Newest first. Behaviour changes only; see `git log` for everything else, including the test results
 behind each change.
 
+## 2026-12-01
+
+- **Multi-node jobs through csub.** With a csub that has `--nodes` and a policy with multi-node
+  queues, the in-sandbox README (`$SANDBOX_README`) of a `--csub` run now describes
+  `csub submit --nodes N`, names the queues that take such jobs and marks them in the queue
+  list. With an older csub or a policy without such queues the text is unchanged.
+- **Laptop instruction files** (`config/AGENTS.md`, `AGENTS-podman.md`, `CLAUDE.md`): a new
+  item for multi-node jobs, used when the sandbox's description mentions them and the user
+  asked for more than one node.
+- **`SETUP.md` §9** (new): how to update an existing setup, on the cluster and on the laptop.
+- Both test suites check the multi-node text when the policy has a multi-node queue.
+
 ## 2026-11-30
 
 - **Array jobs through csub.** With a csub that has array jobs, the in-sandbox README

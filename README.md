@@ -289,6 +289,7 @@ cd /groups/<your-allowed-root>/project
 # inside:  csub probe · csub submit --walltime 30 [--gpus 1 -q gpu_l4] [--wait] -- python train.py
 #          csub status · csub logs <id> · csub kill <id>     (output: <cwd>/.csub/jobs/<id>/stdout)
 #          csub submit --array 50 --walltime 30 -- python run.py   (one job; CSUB_ARRAY_INDEX is 1..50)
+#          csub submit --nodes 2 -q gpu_h200_parallel --walltime 60 -- ./train.sh   (one job on 2 whole nodes; runs once on each)
 ```
 
 Verified live on both wrappers: probe, submit with wait (child in its own container on another node),
@@ -453,8 +454,8 @@ what the node has installed, which varies, or on a venv you build (see "Dependen
 
 Both wrappers take the same flags. The agent itself stays in the ordinary single-node sandbox. These
 flags are for the workers of a multi-node job: one sandbox per node, started by the job's launcher
-(with `blaunch`), which stays outside. Today a person submits such a job. An agent will be able
-to once csub has a multi-node job type.
+(with `blaunch`), which stays outside. csub starts them this way for `csub submit --nodes N`, so
+an agent in a `--csub` sandbox can submit a multi-node job; a person can also write the launcher.
 
 `torchrun`, NCCL and Ray need TCP between the job's nodes, which the default empty network forbids.
 `--host-net` gives a worker the node's own network. On a queue with InfiniBand, add `--ib`.
@@ -684,7 +685,7 @@ that come from somewhere else.
   bound read-write). Run it from a project directory.
 - Multi-node workers are on the node's own network, not limited (see "Multi-node jobs"). Tested
   on whole nodes, two at a time, with either wrapper: L4, A100, RTX 6000, and H200 with
-  `--host-net --ib`. Not run: H100 and B300, more than two nodes, or other jobs sharing the
-  node. csub has no multi-node job type, so an agent cannot yet submit one.
+  `--host-net --ib`. Through `csub submit --nodes`: two H100 nodes with either wrapper and four
+  L4 nodes. Not run: B300, or other jobs sharing the node.
 - Not tested: a fresh `claude auth login` combined with the one-shot or loop modes.
 

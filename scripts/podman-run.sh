@@ -1322,12 +1322,18 @@ if qs:
     print("  - queues:")
     for n, q in qs.items():
         g = f", GPU queue, {q.get('slots_per_gpu')} slots per GPU" if q.get("gpu") else ""
+        if q.get("node_slots"):
+            g = f", multi-node jobs only (--nodes): each node is {q.get('node_slots')} slots" + (f" and {q.get('node_gpus')} GPUs" if q.get("node_gpus") else "")
         print(f"    - {n}: {q.get('mem_per_slot_mb')} MB per slot, max walltime {q.get('max_walltime_min')} min{g}")
 print(f"  - limits: max {lim.get('max_slots')} slots, {lim.get('max_gpus')} GPUs, {lim.get('max_walltime_min')} min walltime, {lim.get('max_pending_per_session') or 'unlimited'} pending jobs per session, est. cost cap ${lim.get('max_estimated_cost_usd')} per job")
 print("  - memory is requested as slots: slots = max(cpus, ceil(mem / mem_per_slot)); the cluster ignores any other memory request")
 if lim.get("max_array_size"):
     print(f"  - array jobs: `csub submit --array N [--array-concurrent M] ... -- <command>` runs the command N times as ONE job (N up to {lim['max_array_size']}), with CSUB_ARRAY_INDEX = 1..N in each run; --array-concurrent M runs at most M at once. For many runs of one command use one array, not many jobs.")
     print("    `csub status <id>` gives the counts and the failed elements; each element's output is in <cwd>/.csub/jobs/<id>/<index>/ (`csub logs <id> --index I`). The cost cap counts all elements together.")
+mnq = sorted(n for n, q in qs.items() if q.get("node_slots"))
+if lim.get("max_nodes") and mnq:
+    print(f"  - multi-node jobs: `csub submit --nodes N -q <queue> --walltime MIN -- <command>` takes N whole nodes as ONE job (N up to {lim['max_nodes']}) and runs the command once on each node, for work that connects its own workers (torchrun, Ray). Queues: {', '.join(mnq)}. Leave out --cpus, --mem and --gpus. Whole nodes are costly: use this only when the user asked for more than one node.")
+    print("    Each run has CSUB_NODES, CSUB_NODE_INDEX = 1..N, CSUB_HEAD_ADDR and CSUB_HEAD_PORT (node 1 is the head: the others connect to it there). A node's output is in <cwd>/.csub/jobs/<id>/<index>/ (`csub logs <id> --index I`). The runs have no csub and cannot submit jobs. Not with --array or --allow.")
 PY
       fi
     else

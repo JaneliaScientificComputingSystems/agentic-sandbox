@@ -33,6 +33,15 @@ All computation, compilation and installation happens on the cluster, never on t
   It is one job id. csub status JOBID shows how many elements are done and which failed,
   and each element has its own output: ssh janelia-agent 'csub logs JOBID --index I'.
   Add --array-concurrent M to run at most M elements at a time.
+- For work that spreads over several nodes by itself (torchrun, Ray), submit ONE multi-node
+  job. Do this only when the sandbox's description mentions multi-node jobs and the user
+  asked for more than one node: every node is taken whole, which is costly.
+  ssh janelia-agent 'csub submit --nodes N -q QUEUE --walltime MIN -- <command>'
+  QUEUE is one of the multi-node queues the description names. Leave out --cpus, --mem and
+  --gpus. The command runs once on every node, with CSUB_NODES, CSUB_NODE_INDEX
+  (1..N), CSUB_HEAD_ADDR and CSUB_HEAD_PORT set: node 1 is the head, and the other nodes
+  connect to it at that address and port. It is one job id, and each node has its own
+  output: ssh janelia-agent 'csub logs JOBID --index I'.
 - To put a file on the cluster, write it there through ssh, or copy it with:
   scp FILE janelia-agent:<project directory>/FILE
 - This laptop has internet access and the cluster has almost none. When the cluster cannot
