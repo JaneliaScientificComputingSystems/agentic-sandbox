@@ -1120,6 +1120,23 @@ if [[ $WANT_CSUB -eq 1 ]]; then
     echo "podman-run.sh: --csub: cannot locate the csub package next to $CSUB_BROKER" >&2
     exit 1
   fi
+  # The broker, its python and the csub package run on the HOST, like this wrapper. Inside a
+  # directory the sandbox can write, the sandboxed command could rewrite them and have its code
+  # run outside the sandbox, as you, on the next --csub start (a venv inside the project is the
+  # usual way to get there). Refused: unlike the script directory, an install is more than one
+  # directory to pin (bin, site-packages, what they link to). Each is looked at under the name
+  # it is found by and under what that name resolves to: a venv's python3 is a symlink, and
+  # either end can be replaced.
+  for _c in "$(command -v "${CSUB_BROKER%% *}" || true)" "$(command -v "$CSUB_PY" || true)" "$CSUB_SITE/csub"; do
+    [[ "$_c" == /* ]] || continue
+    for _r in "$(realpath -m -- "$(dirname -- "$_c")")/$(basename -- "$_c")" "$(realpath -m -- "$_c")"; do
+      if [[ "$(eff_mode "$_r")" == rw ]]; then
+        echo "podman-run.sh: --csub: $_r is inside a directory the sandbox can write. The sandboxed command could rewrite it, and it runs outside the sandbox on the next start. Install csub outside the directories that are read-write in the sandbox (a venv under \$HOME, not inside the project)." >&2
+        exit 1
+      fi
+    done
+  done
+  unset _c _r
   CSUB_DIR="$JOB_DIR/csub"
   mkdir -p "$CSUB_DIR/bin"
   printf '%s\n' '#!/bin/sh' 'exec python3 -m csub.cli "$@"' > "$CSUB_DIR/bin/csub"

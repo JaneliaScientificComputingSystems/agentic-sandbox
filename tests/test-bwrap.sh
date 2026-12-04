@@ -194,6 +194,13 @@ s_9() {
   echo "fake-secret" > "$WORKDIR/.git-credentials"
   OUT=$(cd "$WORKDIR" && "$SANDBOX_RUN" -- bash -c 'wc -c < .git-credentials' | tr -d ' ')
   check "credential masking under \$PWD" "$OUT" "0"
+  # A credential name that is a symlink: the sandbox starts (bwrap cannot mount on a link), and
+  # what the link leads to is masked. A dangling link is left alone.
+  mkdir -p "$WORKDIR/conf" "$WORKDIR/keys"
+  echo "fake-secret" > "$WORKDIR/conf/prod.env"; echo KEY > "$WORKDIR/keys/id"
+  ln -s conf/prod.env "$WORKDIR/.env"; ln -s keys "$WORKDIR/.ssh"; ln -s /nonexistent-$$ "$WORKDIR/.npmrc"
+  OUT=$(cd "$WORKDIR" && "$SANDBOX_RUN" -- bash -c 'echo started; cat .env conf/prod.env | wc -c; ls .ssh keys | grep -c id' 2>&1 | tr -d ' ' | tr '\n' ',')
+  check "symlinked credential names: the sandbox starts and the targets are masked" "$OUT" "started,0,0,"
   rm -rf "$WORKDIR"
 }
 
@@ -386,6 +393,19 @@ s_20() {
   check "wrapper exits 143 after TERM" "$RC" "143"
   check "no allowlist proxy left running" "$(proxies)" "$BASE_PROXIES"
   check "state dirs back to baseline" "$(state_dirs)" "$BASE_STATE"
+  # TERM to the wrapper's pid alone (plain `kill`, a supervisor's terminate()): the sandbox ends
+  # at once, not when the command would have ended by itself.
+  local t0
+  "$SANDBOX_RUN" -- sleep 3197 >/dev/null 2>&1 &
+  WP=$!; sleep 3
+  t0=$(date +%s); kill -TERM "$WP" 2>/dev/null
+  wait "$WP" 2>/dev/null; RC=$?
+  sleep 1
+  check "TERM to the wrapper alone: exit 143 at once, the command gone, no state dir left" \
+    "$RC,$([[ $(( $(date +%s) - t0 )) -le 10 ]] && echo prompt || echo SLOW),$(pgrep -u "$(id -u)" -f '^sleep 3197' | wc -l | tr -d ' '),$(state_dirs)" "143,prompt,0,$BASE_STATE"
+  pkill -u "$(id -u)" -f '^sleep 3197' 2>/dev/null || true
+  OUT=$(echo piped | "$SANDBOX_RUN" -- cat 2>/dev/null)
+  check "the command still reads the wrapper's stdin" "$OUT" "piped"
 }
 
 s_21() {
@@ -701,7 +721,22 @@ s_32() {
   fi
 }
 
-ALL_SECTIONS=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32)
+s_33() {
+  echo "=== 33. A symlinked \$HOME with --opencode; a csub install the sandbox can write ==="
+  local D="$TR/s33" OUT
+  mkdir -p "$D/realhome/.local/share/opencode" "$D/work" "$D/proj/bin" "$D/outside/csub"
+  echo '{}' > "$D/realhome/.local/share/opencode/auth.json"; ln -s realhome "$D/homelink"
+  OUT=$(cd "$D/work" && HOME="$D/homelink" "$SANDBOX_RUN" --opencode -- bash -c 'ls "$HOME/.local/share/opencode"; touch "$HOME/.local/state/opencode/w" && echo writable' 2>/dev/null | tr '\n' ',')
+  check "--opencode through a symlinked \$HOME: the data directories are there under \$HOME" "$OUT,$([[ -e "$D/realhome/.local/state/opencode/w" ]] && echo reached-host)" "auth.json,writable,,reached-host"
+  # A stand-in csub: the package outside, the broker inside the working directory. Refused before
+  # anything is started, so no real csub is needed.
+  : > "$D/outside/csub/__init__.py"; printf '#!/bin/sh\nexit 0\n' > "$D/proj/bin/csub-broker"; chmod +x "$D/proj/bin/csub-broker"
+  OUT=$(cd "$D/proj" && PYTHONPATH="$D/outside" CSUB_BROKER_CMD="$D/proj/bin/csub-broker" "$SANDBOX_RUN" --csub -- true 2>&1; echo "rc=$?")
+  check "--csub: a broker inside a read-write directory is refused" "$(echo "$OUT" | grep -c 'is inside a directory the sandbox can write'),$(echo "$OUT" | tail -1)" "1,rc=1"
+  check "nothing left behind by the refusal" "$(state_dirs)" "$BASE_STATE"
+}
+
+ALL_SECTIONS=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33)
 if [[ -n "${ONLY:-}" ]]; then IFS=',' read -ra RUN <<< "$ONLY"; else RUN=("${ALL_SECTIONS[@]}"); fi
 for id in "${RUN[@]}"; do
   declare -F "s_$id" >/dev/null || { echo "test-bwrap.sh: no section '$id' (sections: ${ALL_SECTIONS[*]})" >&2; exit 2; }

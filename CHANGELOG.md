@@ -3,6 +3,27 @@
 Newest first. Behaviour changes only; see `git log` for everything else, including the test results
 behind each change.
 
+## 2026-12-04
+
+Fixes from a review of the whole repository.
+
+- **`--csub` refuses a csub install the sandbox can write** (both wrappers). The broker, its
+  python and the csub package run on the host. With csub in a venv inside the project, the
+  sandboxed command could rewrite them and have its code run outside the sandbox on the next
+  start. The wrapper now stops with a message that names the path. Install csub outside the
+  directories that are read-write in the sandbox.
+- **`sandbox-run.sh`: a signal to the wrapper alone ends the sandbox at once.** A `kill` of the
+  wrapper's pid (not its process group) used to take effect only when the command ended by
+  itself. Ctrl-C at a terminal behaves as before.
+- **`sandbox-run.sh`: a credential name that is a symlink** (`.env -> conf/prod.env`, a linked
+  `.ssh`) no longer stops the sandbox from starting with "Can't mount on symlink destination".
+  What the link leads to is masked when it lies inside a bound directory.
+- **`sandbox-run.sh --opencode` with a `$HOME` reached through a symlink:** opencode's data
+  directories are now also there under `$HOME` inside, so it finds its login and keeps its
+  sessions.
+- Both test suites cover the above (`test-bwrap.sh` sections 9, 20 and 33, `test-podman.sh`
+  section 24).
+
 ## 2026-12-01
 
 - **Multi-node jobs through csub.** With a csub that has `--nodes` and a policy with multi-node

@@ -375,7 +375,12 @@ trap early_cleanup EXIT
 # bash does NOT run EXIT traps when killed by an untrapped fatal signal -- exactly how `bkill`
 # and LSF walltime kills arrive (SIGUSR2/SIGTERM before SIGKILL). Route them through the EXIT
 # trap so the proxy, the csub broker and the per-job state dir are cleaned up on those paths
-# too; bwrap itself dies with the wrapper (--die-with-parent).
+# too; bwrap itself dies with the wrapper (--die-with-parent). For the traps to run WHILE the
+# command runs, bwrap is started in the background and waited for (see wait_bwrap): bash defers
+# a trap until a foreground command has ended.
+# Descriptor 8 keeps this script's stdin for it: a background command gets /dev/null otherwise.
+exec 8<&0
+BWRAP_PID=""
 trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 140' USR2
@@ -429,8 +434,14 @@ if [[ $WANT_OPENCODE -eq 1 ]]; then
     mkdir -p "$HOME/$d"
     # The physical path: the binds are compared and re-checked by name, and $HOME may be reached
     # through a symlink.
-    RW_BINDS+=("$(realpath -e -- "$HOME/$d")")
+    _od="$(realpath -e -- "$HOME/$d")"
+    RW_BINDS+=("$_od")
+    # HOME goes into the sandbox as it is, so through a symlinked $HOME opencode looks for these
+    # under the logical name, which the bind above does not create: it ran without its login and
+    # wrote its sessions to the throwaway root. The same directory again under that name.
+    [[ "$_od" == "$HOME/$d" ]] || LATE_BINDS+=(--bind "$_od" "$HOME/$d")
   done
+  unset _od
   # opencode's own variables, not XDG_CONFIG_HOME: that would also hide git's, gh's and every
   # other tool's ~/.config from the sandboxed process. OPENCODE_CONFIG is the config file,
   # OPENCODE_CONFIG_DIR the agents/commands/modes/plugins directory (opencode.ai/docs/config).
@@ -805,12 +816,35 @@ for h in "${HOME_ROOTS[@]}"; do
 done
 declare -A MASKED=()
 EMPTY_MASK_FILE=""
+# A credential name that is a symlink (.env -> conf/prod.env, a linked .ssh) cannot be mounted on:
+# bwrap refuses with "Can't mount on symlink destination" and the sandbox never starts. What the
+# link leads to is masked instead, where that is visible inside (strictly under one of the bound
+# directories). A dangling link, or one that leads outside them, shows nothing inside and is left
+# alone. A link to a directory that holds one of the bound directories is not masked (the mask
+# would empty that directory) and is named in a warning.
+mask_link() {  # $1 = a symlink at a credential name
+  local t r inside=0
+  [[ -z "${MASKED[link:$1]:-}" ]] || return 0   # asked once as a directory and once as a file
+  MASKED[link:$1]=1
+  t="$(realpath -e -- "$1" 2>/dev/null)" || return 0
+  for r in "${ALL_ROOTS[@]}"; do
+    if [[ "$r" == "$t" || "$r" == "${t%/}/"* ]]; then
+      echo "sandbox-run.sh: warning: $1 is a symlink to $t, which holds the bound directory $r; it is NOT masked" >&2
+      return 0
+    fi
+    [[ "$t" == "${r%/}/"* ]] && inside=1
+  done
+  [[ $inside -eq 1 ]] || return 0
+  if [[ -d "$t" ]]; then mask_dir "$t"; else mask_file "$t"; fi
+}
 mask_dir() {
+  if [[ -L "$1" ]]; then mask_link "$1"; return 0; fi
   [[ -d "$1" && -z "${MASKED[$1]:-}" ]] || return 0
   MASKED[$1]=1
   BWRAP_ARGS+=(--tmpfs "$1")
 }
 mask_file() {
+  if [[ -L "$1" ]]; then mask_link "$1"; return 0; fi
   [[ -f "$1" && -z "${MASKED[$1]:-}" ]] || return 0
   MASKED[$1]=1
   if [[ -z "$EMPTY_MASK_FILE" ]]; then EMPTY_MASK_FILE="$JOB_DIR/empty"; : > "$EMPTY_MASK_FILE"; fi
@@ -960,6 +994,9 @@ cleanup() {
   # bkill sends INT, then TERM, then KILL. The first one brings us here; without this the
   # second would run its own `exit` trap in the middle of cleanup and skip the rest of it.
   trap '' TERM INT USR2
+  # The sandbox first, when a signal brought us here while it runs: bwrap's inner process dies
+  # with it (--die-with-parent), and the kernel then kills everything in its pid namespace.
+  [[ -n "$BWRAP_PID" ]] && { kill "$BWRAP_PID" 2>/dev/null; wait "$BWRAP_PID" 2>/dev/null; } || true
   [[ -n "$PROXY_PID" ]] && kill "$PROXY_PID" 2>/dev/null || true
   [[ $rc -ne 0 ]] && summarize_proxy_denials
   declare -F report_new_config >/dev/null && report_new_config
@@ -1016,6 +1053,23 @@ if [[ $WANT_CSUB -eq 1 ]]; then
     echo "sandbox-run.sh: --csub: cannot locate the csub package next to $CSUB_BROKER" >&2
     exit 1
   fi
+  # The broker, its python and the csub package run on the HOST, like this wrapper. Inside a
+  # directory the sandbox can write, the sandboxed command could rewrite them and have its code
+  # run outside the sandbox, as you, on the next --csub start (a venv inside the project is the
+  # usual way to get there). Refused: unlike the script directory, an install is more than one
+  # directory to pin (bin, site-packages, what they link to). Each is looked at under the name
+  # it is found by and under what that name resolves to: a venv's python3 is a symlink, and
+  # either end can be replaced.
+  for _c in "$(command -v "${CSUB_BROKER%% *}" || true)" "$(command -v "$CSUB_PY" || true)" "$CSUB_SITE/csub"; do
+    [[ "$_c" == /* ]] || continue
+    for _r in "$(realpath -m -- "$(dirname -- "$_c")")/$(basename -- "$_c")" "$(realpath -m -- "$_c")"; do
+      if [[ "$(eff_mode "$_r")" == rw ]]; then
+        echo "sandbox-run.sh: --csub: $_r is inside a directory the sandbox can write. The sandboxed command could rewrite it, and it runs outside the sandbox on the next start. Install csub outside the directories that are read-write in the sandbox (a venv under \$HOME, not inside the project)." >&2
+        exit 1
+      fi
+    done
+  done
+  unset _c _r
   CSUB_DIR="$JOB_DIR/csub"
   mkdir -p "$CSUB_DIR/bin"
   printf '%s\n' '#!/bin/sh' 'exec python3 -m csub.cli "$@"' > "$CSUB_DIR/bin/csub"
@@ -1288,6 +1342,31 @@ dry_run_print() {  # "$@" = everything after `bwrap`
   done
   echo; echo "Per-job state would be in $JOB_DIR (removed at exit)."
 }
+# Starts bwrap in the background and waits for it, so that a TERM, INT or USR2 sent to this
+# process alone (plain `kill`, a supervisor's terminate()) ends the sandbox at once: `wait`
+# returns when a trapped signal arrives, the trap exits, and cleanup() kills bwrap. As a
+# foreground command bwrap kept running until the command ended by itself.
+#   - stdin is this script's own (descriptor 8), not the /dev/null of a background command.
+#   - INT and QUIT are put back to their defaults for the command; bash may start a background
+#     command with them ignored.
+#   - At a terminal, Ctrl-C reaches bwrap and the command as well (same process group) and is
+#     theirs to act on. The wrapper keeps waiting there and ends when they do, with their
+#     status, as it did before.
+wait_bwrap() {
+  local rc=0
+  ( trap - INT QUIT; run_bwrap "$@" ) <&8 8<&- &
+  BWRAP_PID=$!
+  [[ -t 0 ]] && trap ':' INT
+  while :; do
+    rc=0; wait "$BWRAP_PID" || rc=$?
+    # Above 128 is either the command's own status or `wait` interrupted by the ignored INT;
+    # only a process that is gone ends the loop.
+    [[ $rc -gt 128 ]] && kill -0 "$BWRAP_PID" 2>/dev/null && continue
+    break
+  done
+  BWRAP_PID=""
+  return "$rc"
+}
 run_bwrap() {
   local fd p
   # Each path was made physical and checked when the arguments were read. Seconds have passed
@@ -1354,15 +1433,18 @@ if [[ ${#ALLOW_HOSTS[@]} -gt 0 ]]; then
   )
   # bwrap runs in a subshell (run_bwrap exec's it there), NOT exec'd from this shell: exec would
   # replace this script's own process image, which would skip the `trap cleanup EXIT` and leak
-  # the host-side allowlist_proxy.py process. The subshell is a normal foreground child, so the
-  # trap fires once it returns, and its exit code is propagated explicitly.
+  # the host-side allowlist_proxy.py process. The subshell is a background child that is waited
+  # for (wait_bwrap), so the trap fires once it returns or a signal arrives, and its exit code
+  # is propagated explicitly.
   if [[ $DRY_RUN -eq 1 ]]; then dry_run_print "${BWRAP_ARGS[@]}" -- "${INNER_CMD[@]}"; exit 0; fi
-  (run_bwrap "${BWRAP_ARGS[@]}" -- "${INNER_CMD[@]}")
-  exit $?
+  EXIT_CODE=0
+  wait_bwrap "${BWRAP_ARGS[@]}" -- "${INNER_CMD[@]}" || EXIT_CODE=$?
+  exit "$EXIT_CODE"
 else
   # Same shape: the EXIT trap must run to delete the per-job config copies and the empty mask
   # file. Exit code is propagated.
   if [[ $DRY_RUN -eq 1 ]]; then dry_run_print "${BWRAP_ARGS[@]}" -- "${CMD[@]}"; exit 0; fi
-  (run_bwrap "${BWRAP_ARGS[@]}" -- "${CMD[@]}")
-  exit $?
+  EXIT_CODE=0
+  wait_bwrap "${BWRAP_ARGS[@]}" -- "${CMD[@]}" || EXIT_CODE=$?
+  exit "$EXIT_CODE"
 fi

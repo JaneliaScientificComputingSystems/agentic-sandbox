@@ -540,7 +540,19 @@ s_23() {
   rm -f "$TEST_MARK"
 }
 
-ALL_SECTIONS=(1 2 2b 2c 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23)
+s_24() {
+  echo "=== 24. --csub: a csub install the container can write is refused ==="
+  # A stand-in csub: the package outside, the broker inside a --rw directory. Refused before
+  # anything is started, so no real csub is needed.
+  local D="$TR/s24" OUT
+  mkdir -p "$D/proj/bin" "$D/outside/csub"
+  : > "$D/outside/csub/__init__.py"; printf '#!/bin/sh\nexit 0\n' > "$D/proj/bin/csub-broker"; chmod +x "$D/proj/bin/csub-broker"
+  OUT=$(PYTHONPATH="$D/outside" CSUB_BROKER_CMD="$D/proj/bin/csub-broker" "$PODMAN_RUN" --rw "$D/proj" --csub -- true 2>&1; echo "rc=$?")
+  check "--csub: a broker inside a read-write mount is refused" "$(echo "$OUT" | grep -c 'is inside a directory the sandbox can write'),$(echo "$OUT" | tail -1)" "1,rc=1"
+  check "nothing left behind by the refusal" "$(state_dirs)" "$BASE_STATE"
+}
+
+ALL_SECTIONS=(1 2 2b 2c 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24)
 if [[ -n "${ONLY:-}" ]]; then IFS=',' read -ra RUN <<< "$ONLY"; else RUN=("${ALL_SECTIONS[@]}"); fi
 for id in "${RUN[@]}"; do
   declare -F "s_$id" >/dev/null || { echo "test-podman.sh: no section '$id' (sections: ${ALL_SECTIONS[*]})" >&2; exit 2; }
