@@ -33,7 +33,10 @@
 # the full set of options and --replace; hand edits to the file are lost then.
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Started through a symlink (~/bin/...), the wrappers are next to the real file, not the link.
+_self="${BASH_SOURCE[0]}"
+[[ -L "$_self" ]] && _self="$(readlink -f "$_self")"
+SCRIPT_DIR="$(cd "$(dirname "$_self")" && pwd)"
 die() { echo "csub-policy.sh: $*" >&2; exit 1; }
 
 KIND="" CSUB_DIR="$HOME/csub" OUT="$HOME/.config/csub/broker.toml" REPLACE=0
@@ -95,7 +98,9 @@ done
 
 SAMPLE="$CSUB_DIR/deploy/broker.janelia.toml"
 [[ -f "$SAMPLE" ]] || die "csub's sample policy not found: $SAMPLE (clone csub first, or give --csub DIR)"
-[[ -x "$SCRIPT_DIR/sandbox-run.sh" ]] || die "sandbox-run.sh not found next to this script"
+# The wrapper the policy names: sandbox-run.sh for bwrap, podman-run.sh for podman.
+WRAPPER=sandbox-run.sh; [[ "$KIND" == podman ]] && WRAPPER=podman-run.sh
+[[ -x "$SCRIPT_DIR/$WRAPPER" ]] || die "$WRAPPER not found next to this script"
 [[ ! -e "$OUT" || $REPLACE -eq 1 ]] || die "$OUT exists; add --replace to overwrite it"
 
 # csub expands a leading ~/ itself, which keeps the file free of the account name.
@@ -121,7 +126,8 @@ sed -e "s|^sandbox = .*|sandbox = \"$KIND\"|" \
     -e "s|^sandbox_scripts_dir = .*|sandbox_scripts_dir = \"$SCRIPTS\"|" \
     -e "s|^allowed_roots = .*|allowed_roots = $ROOTS|" \
     -e "s|^readonly_roots = .*|readonly_roots = $READONLY|" \
-    -e "/^allowed_hosts = \[/,/^\]/c allowed_hosts = $ALLOWED" \
+    -e "/^allowed_hosts = \[[^]]*\$/,/^\]/c allowed_hosts = $ALLOWED" \
+    -e "s|^allowed_hosts = \[.*\].*|allowed_hosts = $ALLOWED|" \
     -e '/^project = "CHANGEME"/d' \
     "$SAMPLE" > "$TMP" || die "could not edit $SAMPLE"
 
@@ -145,6 +151,12 @@ for n in "$GPUS" "$SLOTS" "$WALLTIME" "$COST" "$PENDING"; do
 done
 # Both general GPU queues count 8 slots per GPU.
 (( GPUS * 8 <= SLOTS )) || echo "csub-policy.sh: warning: $GPUS GPUs need $(( GPUS * 8 )) slots on the 8-slots-per-GPU queues; the slot limit is $SLOTS" >&2
+
+# allowed_hosts is a list over several lines in the sample (replaced as a block, up to the
+# closing bracket) or on one line. Either way no other key may go with it.
+# (the billing placeholder is the one line the edits take out)
+[[ "$(grep -c '^[a-z_]* = ' "$TMP")" -eq $(( $(grep -c '^[a-z_]* = ' "$SAMPLE") - $(grep -c '^project = "CHANGEME"' "$SAMPLE") )) ]] \
+  || die "csub's sample policy has changed: the edits removed or added a key. Nothing written."
 
 # The edits match lines of csub's sample. If csub changes its layout, stop instead of writing
 # a policy that silently kept a sample value.

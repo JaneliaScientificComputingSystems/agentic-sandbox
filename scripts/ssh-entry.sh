@@ -33,7 +33,10 @@
 # With no command (a plain `ssh janelia-agent`), the job is an interactive shell in the sandbox.
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Started through a symlink (~/bin/...), the wrappers are next to the real file, not the link.
+_self="${BASH_SOURCE[0]}"
+[[ -L "$_self" ]] && _self="$(readlink -f "$_self")"
+SCRIPT_DIR="$(cd "$(dirname "$_self")" && pwd)"
 die() { echo "ssh-entry.sh: $*" >&2; exit 1; }
 
 PROJECT="" QUEUE="" SLOTS=1 WALLTIME=240 INNER=0 PODMAN=0 GPUS=0 POLICY=""

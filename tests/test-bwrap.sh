@@ -312,6 +312,8 @@ s_17() {
     if csub submit --help 2>&1 | grep -q -- --array; then
       OUT=$(cd "$CW" && "$SANDBOX_RUN" --csub -- bash -c 'grep -c "array jobs: " "$SANDBOX_README"; csub submit --array 2 --walltime 5 --wait --name t17a -- sh -c "echo el-\$CSUB_ARRAY_INDEX" >/dev/null 2>&1; echo "rc=$?"; cat .csub/jobs/*/[12]/stdout 2>/dev/null | sort | tr "\n" " "' 2>&1 | tr '\n' ' ')
       check "--csub: README names array jobs, and an array of 2 ran with one output per element" "$OUT" "1 rc=0 el-1 el-2 "
+    else
+      skip "array jobs through csub: no csub client on PATH with --array"
     fi
     # Multi-node jobs, with a csub and a policy that have them: the README says so and marks the
     # queues, and a request csub refuses (--nodes with --array) is refused from inside. No
@@ -319,7 +321,14 @@ s_17() {
     if csub submit --help 2>&1 | grep -q -- --nodes && grep -q "^node_slots" "$HOME/.config/csub/broker.toml" 2>/dev/null; then
       OUT=$(cd "$CW" && "$SANDBOX_RUN" --csub -- bash -c 'grep -c "multi-node jobs: " "$SANDBOX_README"; grep -c "multi-node jobs only (--nodes)" "$SANDBOX_README" | sed "s/^[1-9][0-9]*$/marked/"; Q=$(sed -n "s/.*multi-node jobs: .*Queues: \([a-z0-9_]*\).*/\1/p" "$SANDBOX_README"); csub submit --nodes 2 --array 2 -q "$Q" --walltime 5 -- true 2>&1 | grep -c "not with array"' 2>&1 | tr '\n' ' ')
       check "--csub: README names multi-node jobs and their queues; --nodes with --array is refused" "$OUT" "1 marked 1 "
+    else
+      skip "multi-node jobs through csub: no csub client on PATH with --nodes, or no multi-node queue in ~/.config/csub/broker.toml"
     fi
+    # A read-write working directory inside a --ro root: csub refuses every submission from
+    # there, and the wrapper says so at start.
+    mkdir -p "$CW/inner"
+    OUT=$(cd "$CW/inner" && "$SANDBOX_RUN" --csub --ro "$CW" -- bash -c 'echo "mounts=$CSUB_MOUNTS"' 2>&1 | grep -c "is read-write here but inside $CW, which is read-only\|^mounts=$CW:ro\$")
+    check "--csub from a working directory inside a --ro root: a note at start, the root goes read-only" "$OUT" "2"
     if csub-broker --help 2>&1 | grep -q -- --envelope-mount; then
       # A directory under the same allowed root that the sandbox does not mount: the policy would
       # accept the claim, the envelope must not (rc 3; without the envelope this exits 0).

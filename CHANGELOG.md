@@ -23,6 +23,18 @@ Fixes from a review of the whole repository.
   sessions.
 - Both test suites cover the above (`test-bwrap.sh` sections 9, 20 and 33, `test-podman.sh`
   section 24).
+- **`csub-policy.sh` and `ssh-entry.sh` work when started through a symlink** (`~/bin/...`).
+  They looked for the wrappers next to the link. `csub-policy.sh --podman` now needs
+  `podman-run.sh` next to it, not `sandbox-run.sh`.
+- **`csub-policy.sh`** also handles an `allowed_hosts` written on one line in csub's sample, and
+  stops if its edits removed a key from the sample.
+- **`--csub` from a read-write directory inside a `--ro` directory** (both wrappers): a note at
+  start says that child jobs get the outer directory read-only and that csub refuses
+  submissions from there. It used to show only as csub's refusal of each submission.
+- **`SETUP.md` §9:** the command that writes the policy again sets `PROJECT` and says to keep
+  the sandbox kind of the existing policy.
+- Tests: the array and multi-node checks are counted as skipped when they cannot run;
+  `test-csub-policy.sh` covers the symlink and the one-line list.
 
 ## 2026-12-01
 

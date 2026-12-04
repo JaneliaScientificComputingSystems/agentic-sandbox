@@ -398,11 +398,14 @@ cd ~/csub && git pull && ~/.venvs/csub/bin/pip install .
    queues and limits, the multi-node queues among them.
 
 ```bash
-"$SANDBOX"/csub-policy.sh --bwrap --rw $PROJECT --replace   # plus every other option you gave before
+PROJECT=/groups/YOUR_LAB/YOUR_DIR/project
+# --bwrap or --podman, as in the `sandbox =` line of the policy you have now
+~/agentic-sandbox/scripts/csub-policy.sh --bwrap --rw $PROJECT --replace   # plus every other option you gave before
 ```
 
-   If you no longer know the options: the directories are in `allowed_roots` and `readonly_roots`
-   and the hosts in `allowed_hosts`, at the top of `~/.config/csub/broker.toml`.
+   If you no longer know the options: the sandbox kind is in `sandbox`, the directories are in
+   `allowed_roots` and `readonly_roots` and the hosts in `allowed_hosts`, at the top of
+   `~/.config/csub/broker.toml`.
 
 3. `LAPTOP` (only with an agent on your laptop, §8): fetch the instruction file again, in the
    directory where you start the agent. Use the line that matches your setup:

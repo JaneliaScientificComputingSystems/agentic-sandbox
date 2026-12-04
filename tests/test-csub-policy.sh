@@ -104,6 +104,25 @@ refuses "7 a limit missing from the sample" "sample policy has changed" --bwrap 
 sed 's/^allowed_roots = .*/roots = []/' "$HERE/fixtures/csub/deploy/broker.janelia.toml" > "$T/csub2/deploy/broker.janelia.toml"
 refuses "7 a key renamed in the sample" "sample policy has changed" --bwrap --rw "$T/proj" --csub "$T/csub2"
 
+# --- 8. allowed_hosts on one line in the sample: replaced, and the keys after it stay
+awk '/^allowed_hosts = \[/ {print "allowed_hosts = [\"github.com\"]   # one line"; skip=1; next} skip && /^\]/ {skip=0; next} !skip' \
+  "$HERE/fixtures/csub/deploy/broker.janelia.toml" > "$T/csub2/deploy/broker.janelia.toml"
+if run --bwrap --rw "$T/proj" --allow pypi.org --csub "$T/csub2" --replace >/dev/null 2>&1; then ok "8 one-line allowed_hosts: writes a policy"; else bad "8 one-line allowed_hosts: writes a policy"; fi
+has   "8 hosts replaced"        'allowed_hosts = ["pypi.org"]'
+hasnt "8 sample host removed"   'github.com'
+has   "8 the key after it stays" 'scratch = true'
+has   "8 the limits stay"       'max_slots = 128'
+
+# --- 9. started through a symlink; the wrapper that is looked for is the one for the kind
+mkdir -p "$T/bin" "$T/onlypodman"
+ln -s "$SCRIPT" "$T/bin/csub-policy.sh"
+if env -i HOME="$T/home" PATH=/usr/bin:/bin "$T/bin/csub-policy.sh" --csub "$HERE/fixtures/csub" --out "$OUT" --bwrap --rw "$T/proj" --replace >/dev/null 2>&1; then ok "9 works through a symlink"; else bad "9 works through a symlink"; fi
+has "9 scripts directory is the real one" "sandbox_scripts_dir = \"$(cd "$HERE/../scripts" && pwd)\""
+cp "$SCRIPT" "$HERE/../scripts/podman-run.sh" "$T/onlypodman/"
+if env -i HOME="$T/home" PATH=/usr/bin:/bin "$T/onlypodman/csub-policy.sh" --csub "$HERE/fixtures/csub" --out "$OUT" --podman --rw "$T/proj" --replace >/dev/null 2>&1; then ok "9 --podman needs podman-run.sh only"; else bad "9 --podman needs podman-run.sh only"; fi
+msg=$(env -i HOME="$T/home" PATH=/usr/bin:/bin "$T/onlypodman/csub-policy.sh" --csub "$HERE/fixtures/csub" --out "$OUT" --bwrap --rw "$T/proj" --replace 2>&1)
+[[ "$msg" == *"sandbox-run.sh not found"* ]] && ok "9 --bwrap without sandbox-run.sh is refused" || bad "9 --bwrap without sandbox-run.sh is refused ($msg)"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

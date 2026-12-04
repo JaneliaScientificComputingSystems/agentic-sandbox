@@ -1106,7 +1106,18 @@ if [[ $WANT_CSUB -eq 1 ]]; then
     for op in "${_paths[@]}"; do
       [[ "$op" != "$cp" && "$cp" == "${op%/}/"* ]] && { nested=1; break; }
     done
-    [[ $nested -eq 1 ]] && continue
+    if [[ $nested -eq 1 ]]; then
+      # The other way round from the note below: read-write here, inside a directory that goes
+      # to child jobs read-only. Said at start, because every submission from there is refused.
+      if [[ "${_mmode[$cp]}" == rw ]]; then
+        for op in "${_paths[@]}"; do
+          [[ "$op" != "$cp" && "$cp" == "${op%/}/"* && "${_mmode[$op]}" == ro ]] || continue
+          echo "sandbox-run.sh: --csub: $cp is read-write here but inside $op, which is read-only, and csub cannot express that: child jobs get $op read-only. csub refuses a submission from a working directory the job cannot write, so submit from a read-write directory outside $op." >&2
+          break
+        done
+      fi
+      continue
+    fi
     m="${_mmode[$cp]}"
     if [[ "$m" == rw ]]; then
       for r in "${RO_BINDS[@]:-}"; do
