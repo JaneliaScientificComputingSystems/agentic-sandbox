@@ -411,14 +411,14 @@ s_19() {
 # within seconds. A background command of a script starts with INT ignored, which no shell can
 # undo for itself, so env puts it back for the wrapper.
 signal_alone() {  # $1 = signal, $2 = N
-  local wp i rc how=prompt
+  local wp rc how=prompt
   env --default-signal=INT "$SANDBOX_RUN" -- sleep "$2" >/dev/null 2>&1 &
   wp=$!
-  for i in $(seq 60); do pgrep -u "$(id -u)" -f "^sleep $2\$" >/dev/null && break; sleep 0.5; done
+  for _ in $(seq 60); do pgrep -u "$(id -u)" -f "^sleep $2\$" >/dev/null && break; sleep 0.5; done
   pgrep -u "$(id -u)" -f "^sleep $2\$" >/dev/null || { kill -KILL "$wp" 2>/dev/null; echo "the command never started"; return; }
   sleep 1
   kill -"$1" "$wp" 2>/dev/null
-  for i in $(seq 20); do kill -0 "$wp" 2>/dev/null || break; sleep 0.5; done
+  for _ in $(seq 20); do kill -0 "$wp" 2>/dev/null || break; sleep 0.5; done
   if kill -0 "$wp" 2>/dev/null; then how=HUNG; kill -KILL "$wp" 2>/dev/null; fi
   wait "$wp" 2>/dev/null; rc=$?
   sleep 1
