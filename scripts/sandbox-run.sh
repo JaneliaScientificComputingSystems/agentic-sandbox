@@ -379,7 +379,8 @@ trap early_cleanup EXIT
 # command runs, bwrap is started in the background and waited for (see wait_bwrap): bash defers
 # a trap until a foreground command has ended.
 # Descriptor 8 keeps this script's stdin for it: a background command gets /dev/null otherwise.
-exec 8<&0
+# Started with stdin closed, there is nothing to keep, and the command gets /dev/null.
+{ exec 8<&0; } 2>/dev/null || exec 8</dev/null
 BWRAP_PID=""
 trap 'exit 143' TERM
 trap 'exit 130' INT
@@ -1058,18 +1059,24 @@ if [[ $WANT_CSUB -eq 1 ]]; then
   # run outside the sandbox, as you, on the next --csub start (a venv inside the project is the
   # usual way to get there). Refused: unlike the script directory, an install is more than one
   # directory to pin (bin, site-packages, what they link to). Each is looked at under the name
-  # it is found by and under what that name resolves to: a venv's python3 is a symlink, and
-  # either end can be replaced.
+  # it is found by and under every name on the way to what it resolves to: a venv's python3 is
+  # a symlink, often to another, and any link of the chain can be replaced.
   for _c in "$(command -v "${CSUB_BROKER%% *}" || true)" "$(command -v "$CSUB_PY" || true)" "$CSUB_SITE/csub"; do
     [[ "$_c" == /* ]] || continue
-    for _r in "$(realpath -m -- "$(dirname -- "$_c")")/$(basename -- "$_c")" "$(realpath -m -- "$_c")"; do
+    _hops=("$_c"); _n=0
+    while [[ -L "$_c" && $_n -lt 40 ]]; do
+      _l="$(readlink -- "$_c")"; [[ "$_l" == /* ]] || _l="$(dirname -- "$_c")/$_l"
+      _c="$_l"; _hops+=("$_c"); _n=$((_n + 1))
+    done
+    for _h in "${_hops[@]}"; do
+      _r="$(realpath -m -- "$(dirname -- "$_h")")/$(basename -- "$_h")"
       if [[ "$(eff_mode "$_r")" == rw ]]; then
         echo "sandbox-run.sh: --csub: $_r is inside a directory the sandbox can write. The sandboxed command could rewrite it, and it runs outside the sandbox on the next start. Install csub outside the directories that are read-write in the sandbox (a venv under \$HOME, not inside the project)." >&2
         exit 1
       fi
     done
   done
-  unset _c _r
+  unset _c _r _h _l _n _hops
   CSUB_DIR="$JOB_DIR/csub"
   mkdir -p "$CSUB_DIR/bin"
   printf '%s\n' '#!/bin/sh' 'exec python3 -m csub.cli "$@"' > "$CSUB_DIR/bin/csub"

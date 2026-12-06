@@ -321,6 +321,14 @@ s_13() {
     else
       skip "multi-node jobs through csub: no csub client on PATH with --nodes, or no multi-node queue in ~/.config/csub/broker.toml"
     fi
+    # A --rw directory inside a --ro root: the wrapper says at start that csub gets the root
+    # read-only, and csub then refuses a submission from there (rc 3).
+    mkdir -p "$CW/inner"
+    OUT=$("$PODMAN_RUN" --csub --ro "$CW" --rw "$CW/inner" -- bash -c 'cd '"$CW"'/inner && echo "mounts=$CSUB_MOUNTS"; csub submit --walltime 5 -- true 2>&1 | grep -c "inside read-only mount"; echo "rc=${PIPESTATUS[0]}"' 2>&1)
+    check "--csub with a --rw directory inside a --ro root: one note at start" \
+      "$(echo "$OUT" | grep -cF "$CW/inner is read-write here but inside $CW, which is read-only")" "1"
+    check "--csub with a --rw directory inside a --ro root: csub gets the root read-only and refuses the submission" \
+      "$(echo "$OUT" | grep -vF "is read-write here but inside" | tail -3 | tr '\n' ' ')" "mounts=$CW:ro 1 rc=3 "
     if csub-broker --help 2>&1 | grep -q -- --envelope-mount; then
       mkdir -p "$DECOY"
       OUT=$("$PODMAN_RUN" --csub --rw "$CW" -- bash -c "cd $CW && CSUB_MOUNTS=$CW:rw,$DECOY:rw csub submit --walltime 5 -- true >/dev/null 2>&1; echo \$?" 2>&1 | tail -1)
@@ -548,12 +556,39 @@ s_24() {
   echo "=== 24. --csub: a csub install the container can write is refused ==="
   # A stand-in csub: the package outside, the broker inside a --rw directory. Refused before
   # anything is started, so no real csub is needed.
-  local D="$TR/s24" OUT
-  mkdir -p "$D/proj/bin" "$D/outside/csub"
-  : > "$D/outside/csub/__init__.py"; printf '#!/bin/sh\nexit 0\n' > "$D/proj/bin/csub-broker"; chmod +x "$D/proj/bin/csub-broker"
-  OUT=$(PYTHONPATH="$D/outside" CSUB_BROKER_CMD="$D/proj/bin/csub-broker" "$PODMAN_RUN" --rw "$D/proj" --csub -- true 2>&1; echo "rc=$?")
-  check "--csub: a broker inside a read-write mount is refused" "$(echo "$OUT" | grep -c 'is inside a directory the sandbox can write'),$(echo "$OUT" | tail -1)" "1,rc=1"
-  check "nothing left behind by the refusal" "$(state_dirs)" "$BASE_STATE"
+  # Each part in turn is put in a --rw directory, the rest outside; the refusal names the part.
+  local D="$TR/s24" OUT P
+  mkdir -p "$D/proj/bin" "$D/proj/pkg/csub" "$D/outside/csub" "$D/outside/bin" "$D/outside/linkbin" "$D/outside/pybin"
+  P="$(realpath "$D")"
+  : > "$D/outside/csub/__init__.py"; : > "$D/proj/pkg/csub/__init__.py"
+  printf '#!/bin/sh\nexit 0\n' > "$D/proj/bin/csub-broker"; chmod +x "$D/proj/bin/csub-broker"
+  cp "$D/proj/bin/csub-broker" "$D/outside/bin/"; cp "$D/proj/bin/csub-broker" "$D/outside/pybin/"
+  ln -s "$D/proj/bin/csub-broker" "$D/outside/linkbin/csub-broker"
+  # python3 next to the broker is the one the wrapper uses: a link outside, to a link inside.
+  # The system's python throughout: one from a venv that holds a real csub (an editable install
+  # comes before PYTHONPATH) would find that csub, not the stand-in.
+  local PY; PY="$(PATH=/usr/bin:/bin command -v python3)"
+  ln -s "$PY" "$D/proj/bin/python3"; ln -s "$D/proj/bin/python3" "$D/outside/pybin/python3"
+  ln -s "$PY" "$D/outside/bin/python3"
+  s24_refusal() {  # $1 = the path the refusal must name, $2 = broker, $3 = PYTHONPATH
+    local out
+    out=$(PYTHONPATH="$3" CSUB_BROKER_CMD="$2" "$PODMAN_RUN" --rw "$D/proj" --csub -- true 2>&1; echo "rc=$?")
+    echo "$(echo "$out" | grep -cF -- "--csub: $1 is inside a directory the sandbox can write"),$(echo "$out" | tail -1)"
+  }
+  check "--csub: a broker inside a read-write mount is refused" "$(s24_refusal "$P/proj/bin/csub-broker" "$D/proj/bin/csub-broker" "$D/outside")" "1,rc=1"
+  check "--csub: a broker outside that is a link to one inside is refused" "$(s24_refusal "$P/proj/bin/csub-broker" "$D/outside/linkbin/csub-broker" "$D/outside")" "1,rc=1"
+  # The package: an editable install (`pip install -e`) of a csub checkout that is inside the
+  # project, in a venv outside it. The venv's .pth file is what leads python there. (A package
+  # found only through PYTHONPATH in a read-write directory never gets this far: the wrapper
+  # does not find it.)
+  "$PY" -m venv --without-pip "$D/outside/venv" && cp "$D/proj/bin/csub-broker" "$D/outside/venv/bin/"
+  for OUT in "$D"/outside/venv/lib/python3*/site-packages; do echo "$D/proj/pkg" > "$OUT/standin.pth"; done
+  check "--csub: a csub package inside a read-write mount, installed editable in a venv outside, is refused" "$(s24_refusal "$P/proj/pkg/csub" "$D/outside/venv/bin/csub-broker" "")" "1,rc=1"
+  check "--csub: a python reached through a link inside a read-write mount is refused" "$(s24_refusal "$P/proj/bin/python3" "$D/outside/pybin/csub-broker" "$D/outside")" "1,rc=1"
+  OUT=$(PYTHONPATH="$D/outside" CSUB_BROKER_CMD="$D/outside/bin/csub-broker" "$PODMAN_RUN" --rw "$D/proj" --csub -- true 2>&1 | grep -c 'is inside a directory the sandbox can write')
+  check "--csub: with every part outside, that refusal is not given" "$OUT" "0"
+  sleep 1
+  check "nothing left behind by the refusals" "$(state_dirs)" "$BASE_STATE"
 }
 
 ALL_SECTIONS=(1 2 2b 2c 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24)

@@ -3,6 +3,25 @@
 Newest first. Behaviour changes only; see `git log` for everything else, including the test results
 behind each change.
 
+## 2026-12-05
+
+From a review of the tests added on 2026-12-04.
+
+- **`sandbox-run.sh` started with stdin closed** (`sandbox-run.sh ... <&-`) stopped before the
+  sandbox was set up, since the change of 2026-12-04 that keeps the wrapper's stdin for the
+  command. It starts again, and the command reads end of file.
+- **`--csub`: the check for a csub install the sandbox can write follows every link** (both
+  wrappers). A broker or python outside the read-write directories that is a link to a link
+  inside one was accepted, because only the first name and the last were looked at.
+- **New `tests/test-ssh-entry.sh`** tests the login-node half of `ssh-entry.sh` with a stand-in
+  `bsub`: the refusals, bsub's options, the command for the compute node, and a start through a
+  symlink. It needs no cluster and runs on every push.
+- Tests: the signal checks have a time limit and cover TERM, INT and USR2; the csub install
+  check is tested for the broker, the package, the python and a link, with a control; the note
+  for `--csub` under `--ro` is tested for both wrappers, with csub's refusal; the symlinked
+  credential names cover the links that are left alone and the one that draws a warning;
+  `test-csub-policy.sh` covers the stop when an edit removes a key.
+
 ## 2026-12-04
 
 Fixes from a review of the whole repository.

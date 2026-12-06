@@ -123,6 +123,12 @@ if env -i HOME="$T/home" PATH=/usr/bin:/bin "$T/onlypodman/csub-policy.sh" --csu
 msg=$(env -i HOME="$T/home" PATH=/usr/bin:/bin "$T/onlypodman/csub-policy.sh" --csub "$HERE/fixtures/csub" --out "$OUT" --bwrap --rw "$T/proj" --replace 2>&1)
 [[ "$msg" == *"sandbox-run.sh not found"* ]] && ok "9 --bwrap without sandbox-run.sh is refused" || bad "9 --bwrap without sandbox-run.sh is refused ($msg)"
 
+# --- 10. a sample whose allowed_hosts block takes other keys with it when it is replaced (its
+# closing bracket is indented, so the block runs on to the next one): refused, nothing written
+awk '/^allowed_hosts = \[/ {f=1} f && /^\]/ {print "  ]"; f=0; next} {print} /^scratch = / {print "extra_list = ["; print "]"}' \
+  "$HERE/fixtures/csub/deploy/broker.janelia.toml" > "$T/csub2/deploy/broker.janelia.toml"
+refuses "10 a hosts block that swallows other keys" "the edits removed or added a key" --bwrap --rw "$T/proj" --csub "$T/csub2" --replace
+
 echo
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

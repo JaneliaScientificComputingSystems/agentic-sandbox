@@ -1,5 +1,6 @@
 # The allowlist proxy's tests need no cluster, no bwrap and no network (see tests/test-proxy.py).
-# The same holds for tests/test-csub-policy.sh, which runs csub-policy.sh against a stand-in sample.
+# The same holds for tests/test-csub-policy.sh, which runs csub-policy.sh against a stand-in sample,
+# and for tests/test-ssh-entry.sh, which runs ssh-entry.sh against a stand-in bsub.
 # The wrapper suites (tests/test-bwrap.sh, tests/test-podman.sh) need an LSF node and stay manual.
 name: test-proxy
 on:
@@ -30,3 +31,4 @@ jobs:
       - run: python3 tests/test-proxy.py
       - run: for f in scripts/*.sh tests/*.sh; do bash -n "$f" || exit 1; done
       - run: bash tests/test-csub-policy.sh
+      - run: bash tests/test-ssh-entry.sh

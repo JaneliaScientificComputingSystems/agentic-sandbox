@@ -195,12 +195,22 @@ s_9() {
   OUT=$(cd "$WORKDIR" && "$SANDBOX_RUN" -- bash -c 'wc -c < .git-credentials' | tr -d ' ')
   check "credential masking under \$PWD" "$OUT" "0"
   # A credential name that is a symlink: the sandbox starts (bwrap cannot mount on a link), and
-  # what the link leads to is masked. A dangling link is left alone.
-  mkdir -p "$WORKDIR/conf" "$WORKDIR/keys"
-  echo "fake-secret" > "$WORKDIR/conf/prod.env"; echo KEY > "$WORKDIR/keys/id"
+  # what the link leads to is masked. A dangling link and a link to a place outside every bound
+  # directory are left alone, without a word. A link to a directory that holds the working
+  # directory cannot be masked, and the wrapper says so.
+  mkdir -p "$WORKDIR/conf" "$WORKDIR/keys" "$TR/mask-out"
+  echo "fake-secret" > "$WORKDIR/conf/prod.env"; echo KEY > "$WORKDIR/keys/id"; echo outside > "$TR/mask-out/pgpass"
   ln -s conf/prod.env "$WORKDIR/.env"; ln -s keys "$WORKDIR/.ssh"; ln -s /nonexistent-$$ "$WORKDIR/.npmrc"
-  OUT=$(cd "$WORKDIR" && "$SANDBOX_RUN" -- bash -c 'echo started; cat .env conf/prod.env | wc -c; ls .ssh keys | grep -c id' 2>&1 | tr -d ' ' | tr '\n' ',')
-  check "symlinked credential names: the sandbox starts and the targets are masked" "$OUT" "started,0,0,"
+  ln -s "$TR/mask-out/pgpass" "$WORKDIR/.pgpass"; ln -s .. "$WORKDIR/.aws"
+  OUT=$(cd "$WORKDIR" && "$SANDBOX_RUN" -- bash -c 'echo started
+    [[ -r .env && -r conf/prod.env ]] && echo "env=$(cat .env | wc -c),$(cat conf/prod.env | wc -c)"
+    [[ -d .ssh && -d keys ]] && echo "ssh=$(ls -A .ssh | wc -l),$(ls -A keys | wc -l)"
+    [[ -L .npmrc && ! -e .npmrc ]] && echo "npmrc=dangling"' 2>"$TR/mask.err" | tr -d ' ' | tr '\n' ' ')
+  check "symlinked credential names: the sandbox starts and the targets are masked" "$OUT" "started env=0,0 ssh=0,0 npmrc=dangling "
+  [[ "$OUT" == "started env=0,0 ssh=0,0 npmrc=dangling " ]] || sed 's/^/  stderr: /' "$TR/mask.err" | head -5
+  check "a link to a directory that holds the working directory: a warning, and none for the other links" \
+    "$(grep -c '/\.aws is a symlink to .*, which holds the bound directory .*NOT masked' "$TR/mask.err"),$(grep -c 'pgpass\|npmrc\|\.env\|\.ssh' "$TR/mask.err")" "1,0"
+  check "the file outside the bound directories is untouched" "$(cat "$TR/mask-out/pgpass")" "outside"
   rm -rf "$WORKDIR"
 }
 
@@ -324,11 +334,14 @@ s_17() {
     else
       skip "multi-node jobs through csub: no csub client on PATH with --nodes, or no multi-node queue in ~/.config/csub/broker.toml"
     fi
-    # A read-write working directory inside a --ro root: csub refuses every submission from
-    # there, and the wrapper says so at start.
+    # A read-write working directory inside a --ro root: the wrapper says at start that csub
+    # gets the root read-only, and csub then refuses a submission from there (rc 3).
     mkdir -p "$CW/inner"
-    OUT=$(cd "$CW/inner" && "$SANDBOX_RUN" --csub --ro "$CW" -- bash -c 'echo "mounts=$CSUB_MOUNTS"' 2>&1 | grep -c "is read-write here but inside $CW, which is read-only\|^mounts=$CW:ro\$")
-    check "--csub from a working directory inside a --ro root: a note at start, the root goes read-only" "$OUT" "2"
+    OUT=$(cd "$CW/inner" && "$SANDBOX_RUN" --csub --ro "$CW" -- bash -c 'echo "mounts=$CSUB_MOUNTS"; csub submit --walltime 5 -- true 2>&1 | grep -c "inside read-only mount"; echo "rc=${PIPESTATUS[0]}"' 2>&1)
+    check "--csub from a working directory inside a --ro root: one note at start" \
+      "$(echo "$OUT" | grep -cF "$CW/inner is read-write here but inside $CW, which is read-only")" "1"
+    check "--csub from a working directory inside a --ro root: csub gets the root read-only and refuses the submission" \
+      "$(echo "$OUT" | grep -vF "is read-write here but inside" | tr '\n' ' ')" "mounts=$CW:ro 1 rc=3 "
     if csub-broker --help 2>&1 | grep -q -- --envelope-mount; then
       # A directory under the same allowed root that the sandbox does not mount: the policy would
       # accept the claim, the envelope must not (rc 3; without the envelope this exits 0).
@@ -392,6 +405,27 @@ s_19() {
   check "cleanup completes when stderr is a pipe whose reader has gone" "$(state_dirs)" "$BASE_STATE"
 }
 
+# Starts the wrapper around `sleep N` (N marks the process), waits until the sleep runs, sends
+# the signal to the wrapper's pid alone and prints "status,prompt|HUNG,sleeps left,state dirs".
+# Every wait has a limit: a wrapper that does not start, or does not end, fails the check
+# within seconds. A background command of a script starts with INT ignored, which no shell can
+# undo for itself, so env puts it back for the wrapper.
+signal_alone() {  # $1 = signal, $2 = N
+  local wp i rc how=prompt
+  env --default-signal=INT "$SANDBOX_RUN" -- sleep "$2" >/dev/null 2>&1 &
+  wp=$!
+  for i in $(seq 60); do pgrep -u "$(id -u)" -f "^sleep $2\$" >/dev/null && break; sleep 0.5; done
+  pgrep -u "$(id -u)" -f "^sleep $2\$" >/dev/null || { kill -KILL "$wp" 2>/dev/null; echo "the command never started"; return; }
+  sleep 1
+  kill -"$1" "$wp" 2>/dev/null
+  for i in $(seq 20); do kill -0 "$wp" 2>/dev/null || break; sleep 0.5; done
+  if kill -0 "$wp" 2>/dev/null; then how=HUNG; kill -KILL "$wp" 2>/dev/null; fi
+  wait "$wp" 2>/dev/null; rc=$?
+  sleep 1
+  echo "$rc,$how,$(pgrep -u "$(id -u)" -f "^sleep $2\$" | wc -l | tr -d ' '),$(state_dirs)"
+  pkill -u "$(id -u)" -f "^sleep $2\$" 2>/dev/null || true
+}
+
 s_20() {
   echo "=== 20. TERM to the wrapper's process group cleans up (the bkill/walltime path) ==="
   setsid "$SANDBOX_RUN" --allow example.com -- sleep 120 >/dev/null 2>&1 &
@@ -402,19 +436,16 @@ s_20() {
   check "wrapper exits 143 after TERM" "$RC" "143"
   check "no allowlist proxy left running" "$(proxies)" "$BASE_PROXIES"
   check "state dirs back to baseline" "$(state_dirs)" "$BASE_STATE"
-  # TERM to the wrapper's pid alone (plain `kill`, a supervisor's terminate()): the sandbox ends
-  # at once, not when the command would have ended by itself.
-  local t0
-  "$SANDBOX_RUN" -- sleep 3197 >/dev/null 2>&1 &
-  WP=$!; sleep 3
-  t0=$(date +%s); kill -TERM "$WP" 2>/dev/null
-  wait "$WP" 2>/dev/null; RC=$?
-  sleep 1
-  check "TERM to the wrapper alone: exit 143 at once, the command gone, no state dir left" \
-    "$RC,$([[ $(( $(date +%s) - t0 )) -le 10 ]] && echo prompt || echo SLOW),$(pgrep -u "$(id -u)" -f '^sleep 3197' | wc -l | tr -d ' '),$(state_dirs)" "143,prompt,0,$BASE_STATE"
-  pkill -u "$(id -u)" -f '^sleep 3197' 2>/dev/null || true
-  OUT=$(echo piped | "$SANDBOX_RUN" -- cat 2>/dev/null)
+  # A signal to the wrapper's pid alone (plain `kill`, a supervisor's terminate()): the sandbox
+  # ends at once, not when the command would have ended by itself. One run per signal the
+  # wrapper traps.
+  check "TERM to the wrapper alone: exit 143 at once, the command gone, no state dir left" "$(signal_alone TERM 3197)" "143,prompt,0,$BASE_STATE"
+  check "INT to the wrapper alone: exit 130 at once, the command gone, no state dir left" "$(signal_alone INT 3198)" "130,prompt,0,$BASE_STATE"
+  check "USR2 to the wrapper alone (LSF's walltime warning): exit 140 at once, the command gone, no state dir left" "$(signal_alone USR2 3199)" "140,prompt,0,$BASE_STATE"
+  OUT=$(echo piped | "$SANDBOX_RUN" -- cat 2>&1)
   check "the command still reads the wrapper's stdin" "$OUT" "piped"
+  OUT=$("$SANDBOX_RUN" -- bash -c 'cat; echo "rc=$?"' <&- 2>&1)
+  check "started with stdin closed: the command runs and reads end of file" "$OUT" "rc=0"
 }
 
 s_21() {
@@ -735,14 +766,44 @@ s_33() {
   local D="$TR/s33" OUT
   mkdir -p "$D/realhome/.local/share/opencode" "$D/work" "$D/proj/bin" "$D/outside/csub"
   echo '{}' > "$D/realhome/.local/share/opencode/auth.json"; ln -s realhome "$D/homelink"
-  OUT=$(cd "$D/work" && HOME="$D/homelink" "$SANDBOX_RUN" --opencode -- bash -c 'ls "$HOME/.local/share/opencode"; touch "$HOME/.local/state/opencode/w" && echo writable' 2>/dev/null | tr '\n' ',')
+  OUT=$(cd "$D/work" && HOME="$D/homelink" "$SANDBOX_RUN" --opencode -- bash -c 'ls "$HOME/.local/share/opencode"; touch "$HOME/.local/state/opencode/w" && echo writable' 2>"$D/err" | tr '\n' ',')
   check "--opencode through a symlinked \$HOME: the data directories are there under \$HOME" "$OUT,$([[ -e "$D/realhome/.local/state/opencode/w" ]] && echo reached-host)" "auth.json,writable,,reached-host"
-  # A stand-in csub: the package outside, the broker inside the working directory. Refused before
-  # anything is started, so no real csub is needed.
-  : > "$D/outside/csub/__init__.py"; printf '#!/bin/sh\nexit 0\n' > "$D/proj/bin/csub-broker"; chmod +x "$D/proj/bin/csub-broker"
-  OUT=$(cd "$D/proj" && PYTHONPATH="$D/outside" CSUB_BROKER_CMD="$D/proj/bin/csub-broker" "$SANDBOX_RUN" --csub -- true 2>&1; echo "rc=$?")
-  check "--csub: a broker inside a read-write directory is refused" "$(echo "$OUT" | grep -c 'is inside a directory the sandbox can write'),$(echo "$OUT" | tail -1)" "1,rc=1"
-  check "nothing left behind by the refusal" "$(state_dirs)" "$BASE_STATE"
+  [[ "$OUT" == "auth.json,writable," ]] || sed 's/^/  stderr: /' "$D/err" | head -5
+  # A stand-in csub: a package that python can import and a broker that is a two-line script.
+  # Each part in turn is put where the sandbox can write ($D/proj, the working directory), the
+  # rest outside. Refused before anything is started, so no real csub is needed; the refusal
+  # names the part.
+  local P; P="$(realpath "$D")"
+  mkdir -p "$D/outside/bin" "$D/outside/linkbin" "$D/outside/pybin" "$D/proj/pkg/csub"
+  : > "$D/outside/csub/__init__.py"; : > "$D/proj/pkg/csub/__init__.py"
+  printf '#!/bin/sh\nexit 0\n' > "$D/proj/bin/csub-broker"; chmod +x "$D/proj/bin/csub-broker"
+  cp "$D/proj/bin/csub-broker" "$D/outside/bin/"; cp "$D/proj/bin/csub-broker" "$D/outside/pybin/"
+  ln -s "$D/proj/bin/csub-broker" "$D/outside/linkbin/csub-broker"
+  # python3 next to the broker is the one the wrapper uses: a link outside, to a link inside.
+  # The system's python throughout: one from a venv that holds a real csub (an editable install
+  # comes before PYTHONPATH) would find that csub, not the stand-in.
+  local PY; PY="$(PATH=/usr/bin:/bin command -v python3)"
+  ln -s "$PY" "$D/proj/bin/python3"; ln -s "$D/proj/bin/python3" "$D/outside/pybin/python3"
+  ln -s "$PY" "$D/outside/bin/python3"
+  s33_refusal() {  # $1 = the path the refusal must name, $2 = broker, $3 = PYTHONPATH
+    local out
+    out=$(cd "$D/proj" && PYTHONPATH="$3" CSUB_BROKER_CMD="$2" "$SANDBOX_RUN" --csub -- true 2>&1; echo "rc=$?")
+    echo "$(echo "$out" | grep -cF -- "--csub: $1 is inside a directory the sandbox can write"),$(echo "$out" | tail -1)"
+  }
+  check "--csub: a broker inside a read-write directory is refused" "$(s33_refusal "$P/proj/bin/csub-broker" "$D/proj/bin/csub-broker" "$D/outside")" "1,rc=1"
+  check "--csub: a broker outside that is a link to one inside is refused" "$(s33_refusal "$P/proj/bin/csub-broker" "$D/outside/linkbin/csub-broker" "$D/outside")" "1,rc=1"
+  # The package: an editable install (`pip install -e`) of a csub checkout that is inside the
+  # project, in a venv outside it. The venv's .pth file is what leads python there. (A package
+  # found only through PYTHONPATH in a read-write directory never gets this far: the wrapper
+  # does not find it.)
+  "$PY" -m venv --without-pip "$D/outside/venv" && cp "$D/proj/bin/csub-broker" "$D/outside/venv/bin/"
+  for OUT in "$D"/outside/venv/lib/python3*/site-packages; do echo "$D/proj/pkg" > "$OUT/standin.pth"; done
+  check "--csub: a csub package inside a read-write directory, installed editable in a venv outside, is refused" "$(s33_refusal "$P/proj/pkg/csub" "$D/outside/venv/bin/csub-broker" "")" "1,rc=1"
+  check "--csub: a python reached through a link inside a read-write directory is refused" "$(s33_refusal "$P/proj/bin/python3" "$D/outside/pybin/csub-broker" "$D/outside")" "1,rc=1"
+  OUT=$(cd "$D/proj" && PYTHONPATH="$D/outside" CSUB_BROKER_CMD="$D/outside/bin/csub-broker" "$SANDBOX_RUN" --csub -- true 2>&1 | grep -c 'is inside a directory the sandbox can write')
+  check "--csub: with every part outside, that refusal is not given" "$OUT" "0"
+  sleep 1
+  check "nothing left behind by the refusals" "$(state_dirs)" "$BASE_STATE"
 }
 
 ALL_SECTIONS=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33)
