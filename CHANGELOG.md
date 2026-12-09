@@ -3,6 +3,14 @@
 Newest first. Behaviour changes only; see `git log` for everything else, including the test results
 behind each change.
 
+## 2026-12-08
+
+- **`sandbox-run.sh --gpu` on the B300 nodes.** Some GPUs on those nodes are in a second PCI
+  domain (`nvidia-smi` shows them as `00000001:B5:00.0`), and the wrapper looked each GPU up as
+  if it were in the first. A job given such a GPU ended at once with exit code 2 and no message.
+  The lookup now uses the domain the GPU reports, and a GPU that cannot be resolved always gets
+  the "could not resolve GPU" message.
+
 ## 2026-12-05
 
 From a review of the tests added on 2026-12-04.

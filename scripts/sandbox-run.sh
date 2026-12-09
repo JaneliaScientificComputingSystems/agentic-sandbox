@@ -318,9 +318,13 @@ if [[ $WANT_GPU -eq 1 ]]; then
   for g in "${_gpus[@]}"; do
     bus="$(nvidia-smi -i "$g" --query-gpu=pci.bus_id --format=csv,noheader 2>/dev/null)" \
       || { echo "sandbox-run.sh: --gpu: nvidia-smi cannot find GPU '$g' (from CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES)" >&2; exit 1; }
-    bus="$(echo "${bus#00000000:}" | tr 'A-F' 'a-f')"
-    info="/proc/driver/nvidia/gpus/0000:$bus/information"
-    minor="$(awk '/Device Minor/ {print $3}' "$info" 2>/dev/null)"
+    # nvidia-smi prints the address with an 8-digit PCI domain ("00000001:DB:00.0"), the driver's
+    # /proc entry has the 4-digit form ("0001:db:00.0"). The domain is not always 0: the B300
+    # nodes have GPUs in domain 1.
+    bus="$(echo "$bus" | tr -d ' ' | tr 'A-F' 'a-f')"
+    info="/proc/driver/nvidia/gpus/${bus:4}/information"
+    # "|| true": a file that is not there must reach the message below, not end the script here.
+    minor="$(awk '/Device Minor/ {print $3}' "$info" 2>/dev/null || true)"
     [[ -n "$minor" && -e "/dev/nvidia$minor" ]] \
       || { echo "sandbox-run.sh: --gpu: could not resolve GPU '$g' to a /dev/nvidiaN node (read $info)" >&2; exit 1; }
     echo "sandbox-run.sh: --gpu: $g -> /dev/nvidia$minor" >&2
