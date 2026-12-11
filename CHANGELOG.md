@@ -28,6 +28,13 @@ From a review of the whole repository before the announcement.
 - **Tests:** the record checks in `test-bwrap.sh` and `test-podman.sh` remove only the records
   of their own runs. They removed every record written while they ran.
 
+## 2026-12-11
+
+- **`--allow HOST` now reaches only HOST, not its subdomains.** `--allow '*.example.org'` reaches
+  every host under example.org but not example.org itself. A command line that relied on
+  subdomains needs the hosts it actually uses, or a pattern; the denial summary at exit lists
+  what was refused. The in-sandbox README no longer says "(and its subdomains)".
+
 ## 2026-12-08
 
 - **`sandbox-run.sh --gpu` on the B300 nodes.** Some GPUs on those nodes are in a second PCI

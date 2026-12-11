@@ -14,9 +14,9 @@ Supports:
 
 Allowlist entries are hostnames (case-insensitive; a leading dot is ignored,
 so ".example.com" and "example.com" mean the same thing). An entry matches
-itself and any subdomain: "example.com" allows "api.example.com" but not
-"evil-example.com" or "example.com.evil.net". Any port is allowed on an
-allowed host.
+exactly itself: "example.com" does not allow "api.example.com". An entry
+"*.example.com" matches every host under example.com (any depth) but not
+example.com itself. Any port is allowed on an allowed host.
 
 A name on the list is not trusted to point anywhere: it is resolved once, here,
 and refused when it resolves to a loopback, link-local, multicast, unspecified
@@ -26,7 +26,7 @@ allowed, because the cluster's own services live there. An address given
 literally on the allowlist, and the name localhost, are taken as meant.
 
 Usage:
-    python3 allowlist_proxy.py /run/agent-proxy.sock litellm.int.janelia.org example.com
+    python3 allowlist_proxy.py /run/agent-proxy.sock litellm.int.janelia.org '*.example.com'
 """
 import asyncio
 import ipaddress
@@ -135,7 +135,9 @@ def normalize_allowlist(entries: list) -> list:
 
 def host_allowed(host: str, allowlist: list) -> bool:
     host = normalize_host(host)
-    return bool(host) and any(host == a or host.endswith("." + a) for a in allowlist)
+    return bool(host) and any(
+        host.endswith(a[1:]) if a.startswith("*.") else host == a for a in allowlist
+    )
 
 
 def split_hostport(hostport: str, default_port: int) -> Optional[Tuple[str, int]]:
