@@ -10,11 +10,13 @@
 # Options:
 #   --ro PATH            Read-only bind (repeatable). PATH is bound to itself.
 #   --rw PATH            Read-write bind (repeatable). PATH is bound to itself.
-#   --allow HOST         Allowed egress domain (repeatable). Starts the allowlist
-#                         proxy + in-sandbox relay automatically; sets
-#                         http_proxy/https_proxy inside the sandboxed command.
-#                         Omit entirely for a fully network-less sandbox (--host-net, for
-#                         the workers of a multi-node job, is the one other network).
+#   --allow HOST         Allowed egress host (repeatable): exactly HOST, not its
+#                         subdomains; '*.example.org' is every host under it.
+#                         Starts the allowlist proxy + in-sandbox relay
+#                         automatically; sets http_proxy/https_proxy inside the
+#                         sandboxed command. Omit entirely for a fully network-less
+#                         sandbox (--host-net, for the workers of a multi-node job,
+#                         is the one other network).
 #   --env NAME            Pass host environment variable NAME into the sandbox (repeatable).
 #                         The host environment is NOT inherited by default -- see below.
 #   --csub                Let the sandboxed agent submit LSF jobs through csub
@@ -1248,7 +1250,7 @@ write_sandbox_readme() {
     echo
     if [[ ${#ALLOW_HOSTS[@]} -gt 0 ]]; then
       echo "- Only these hosts are reachable, over HTTP(S) through a proxy already configured in http_proxy/https_proxy:"
-      for h in "${ALLOW_HOSTS[@]}"; do echo "  - $h (and its subdomains)"; done
+      for h in "${ALLOW_HOSTS[@]}"; do echo "  - $h"; done
       echo "- Everything else (other hosts, raw TCP, ssh, package registries not listed) fails. Do not retry or look for a route; ask the user."
     elif [[ $WANT_HOSTNET -eq 1 ]]; then
       echo "- This is one worker of a multi-node job, on the node's own network. Connections are not limited by this sandbox."

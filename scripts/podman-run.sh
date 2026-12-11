@@ -18,7 +18,8 @@
 #                    agentic-sandbox-gpu:latest`)
 #   --ro PATH       Read-only bind (repeatable): -v PATH:PATH:ro
 #   --rw PATH       Read-write bind (repeatable): -v PATH:PATH:rw
-#   --allow HOST    Allowed egress domain (repeatable). Starts the allowlist proxy + relay
+#   --allow HOST    Allowed egress host (repeatable): exactly HOST, not its subdomains;
+#                   '*.example.org' is every host under it. Starts the allowlist proxy + relay
 #                   automatically, same mechanism as sandbox-run.sh. Omit for --network=none
 #                   with no exceptions (--host-net, for the workers of a multi-node job, is
 #                   the one other network).
@@ -1303,7 +1304,7 @@ write_sandbox_readme() {
     echo
     if [[ ${#ALLOW_HOSTS[@]} -gt 0 ]]; then
       echo "- Only these hosts are reachable, over HTTP(S) through a proxy already configured in http_proxy/https_proxy:"
-      for h in "${ALLOW_HOSTS[@]}"; do echo "  - $h (and its subdomains)"; done
+      for h in "${ALLOW_HOSTS[@]}"; do echo "  - $h"; done
       echo "- Everything else (other hosts, raw TCP, ssh, package registries not listed) fails. Do not retry or look for a route; ask the user."
     elif [[ $WANT_HOSTNET -eq 1 ]]; then
       echo "- This is one worker of a multi-node job, on the node's own network. Connections are not limited by this sandbox."

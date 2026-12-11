@@ -44,13 +44,18 @@ check("allowlist lower-cased", proxy_mod.normalize_allowlist(["LiteLLM.INT.Janel
 check("allowlist leading dot stripped", proxy_mod.normalize_allowlist([".github.com"]), ["github.com"])
 check("allowlist blank entries dropped", proxy_mod.normalize_allowlist(["", "  ", "a.b"]), ["a.b"])
 
-AL = proxy_mod.normalize_allowlist(["github.com", ".Example.ORG"])
+AL = proxy_mod.normalize_allowlist(["github.com", ".Example.ORG", "*.Sub.Example.ORG", ".*.dotted.net"])
 check("exact host allowed", proxy_mod.host_allowed("github.com", AL), True)
-check("subdomain allowed", proxy_mod.host_allowed("api.github.com", AL), True)
-check("mixed-case request host allowed", proxy_mod.host_allowed("API.GitHub.COM", AL), True)
+check("subdomain of plain entry denied", proxy_mod.host_allowed("api.github.com", AL), False)
+check("mixed-case request host allowed", proxy_mod.host_allowed("GitHub.COM", AL), True)
 check("trailing-dot FQDN allowed", proxy_mod.host_allowed("github.com.", AL), True)
 check("leading-dot entry matches apex", proxy_mod.host_allowed("example.org", AL), True)
-check("leading-dot entry matches subdomain", proxy_mod.host_allowed("www.example.org", AL), True)
+check("leading-dot entry does not match subdomain", proxy_mod.host_allowed("www.example.org", AL), False)
+check("pattern matches one level", proxy_mod.host_allowed("a.sub.example.org", AL), True)
+check("pattern matches many levels", proxy_mod.host_allowed("a.b.sub.example.org", AL), True)
+check("pattern does not match its apex", proxy_mod.host_allowed("sub.example.org", AL), False)
+check("pattern suffix lookalike denied", proxy_mod.host_allowed("notsub.example.org", AL), False)
+check("leading dot before pattern stripped", proxy_mod.host_allowed("x.dotted.net", AL), True)
 check("prefix lookalike denied", proxy_mod.host_allowed("evil-github.com", AL), False)
 check("suffix lookalike denied", proxy_mod.host_allowed("github.com.evil.net", AL), False)
 check("empty host denied", proxy_mod.host_allowed("", AL), False)
@@ -194,16 +199,24 @@ async def e2e():
         return f"CONNECT {hostport} HTTP/1.1\r\nHost: {hostport}\r\n\r\n".encode()
 
     # Allowlist given in mixed case with a leading dot: both must be normalized away.
-    proc = start_proxy(sock, [".LocalHost", "127.0.0.1"])
+    # "*.0.0.1" covers the IP literal 127.0.0.1, so the pattern path is exercised end to end
+    # without relying on DNS for an invented subdomain.
+    proc = start_proxy(sock, [".LocalHost", "*.0.0.1"])
     try:
         check("e2e plain HTTP to non-80 port reaches upstream",
               await talk(sock, http(f"localhost:{port}")), "HTTP/1.1 200 OK")
-        check("e2e plain HTTP by IP literal reaches upstream",
-              await talk(sock, http(f"127.0.0.1:{port}")), "HTTP/1.1 200 OK")
         check("e2e CONNECT to allowed host",
               await talk(sock, connect(f"localhost:{port}")), "HTTP/1.1 200 Connection Established")
         check("e2e CONNECT to allowed host written with a trailing dot",
               await talk(sock, connect(f"localhost.:{port}")), "HTTP/1.1 200 Connection Established")
+        check("e2e plain HTTP under pattern reaches upstream",
+              await talk(sock, http(f"127.0.0.1:{port}")), "HTTP/1.1 200 OK")
+        check("e2e CONNECT under pattern reaches upstream",
+              await talk(sock, connect(f"127.0.0.1:{port}")), "HTTP/1.1 200 Connection Established")
+        check("e2e plain HTTP to subdomain of exact host denied",
+              await talk(sock, http(f"sub.localhost:{port}")), "HTTP/1.1 403 Forbidden")
+        check("e2e CONNECT to subdomain of exact host denied",
+              await talk(sock, connect(f"sub.localhost:{port}")), "HTTP/1.1 403 Forbidden")
         check("e2e CONNECT to lookalike denied",
               await talk(sock, connect(f"evil-localhost:{port}")), "HTTP/1.1 403 Forbidden")
         check("e2e plain HTTP to lookalike denied",
