@@ -170,8 +170,10 @@ and on one that contains `/scratch/$USER/.agentic-sandbox`.
 
 **Network, default-deny.** Without `--allow` there is no network (the workers of a multi-node job
 are the one exception, see "Multi-node jobs"). `scripts/allowlist_proxy.py` runs
-outside the sandbox on a Unix socket and allows `CONNECT`/HTTP to the listed hostnames and their
-subdomains, **on any port**, refusing everything else. A listed name is not trusted to point
+outside the sandbox on a Unix socket and allows `CONNECT`/HTTP to exactly the listed hostnames,
+**on any port**, refusing everything else. A name is that host only, not its subdomains;
+`--allow '*.example.org'` is every host under example.org. The denial summary printed at exit
+tells you which names are missing. A listed name is not trusted to point
 anywhere: the proxy resolves it and refuses it (403) when it resolves to a loopback, link-local
 (169.254), multicast or reserved address, so an allowed name cannot be used to reach services on
 the node. Private addresses are allowed, since the cluster's own services have them. The socket is bound into the sandbox and
