@@ -56,6 +56,8 @@ check("pattern matches many levels", proxy_mod.host_allowed("a.b.sub.example.org
 check("pattern does not match its apex", proxy_mod.host_allowed("sub.example.org", AL), False)
 check("pattern suffix lookalike denied", proxy_mod.host_allowed("notsub.example.org", AL), False)
 check("leading dot before pattern stripped", proxy_mod.host_allowed("x.dotted.net", AL), True)
+check("pattern does not match an address", proxy_mod.host_allowed("127.0.0.1", ["*.0.0.1"]), False)
+check("address on the list itself allowed", proxy_mod.host_allowed("127.0.0.1", ["*.0.0.1", "127.0.0.1"]), True)
 check("prefix lookalike denied", proxy_mod.host_allowed("evil-github.com", AL), False)
 check("suffix lookalike denied", proxy_mod.host_allowed("github.com.evil.net", AL), False)
 check("empty host denied", proxy_mod.host_allowed("", AL), False)
@@ -199,9 +201,9 @@ async def e2e():
         return f"CONNECT {hostport} HTTP/1.1\r\nHost: {hostport}\r\n\r\n".encode()
 
     # Allowlist given in mixed case with a leading dot: both must be normalized away.
-    # "*.0.0.1" covers the IP literal 127.0.0.1, so the pattern path is exercised end to end
-    # without relying on DNS for an invented subdomain.
-    proc = start_proxy(sock, [".LocalHost", "*.0.0.1"])
+    # A pattern is tried end to end with a name under .invalid, which never resolves: allowed by
+    # the pattern, it gets as far as the lookup (502); not allowed, it is refused before (403).
+    proc = start_proxy(sock, [".LocalHost", "127.0.0.1", "*.pat.invalid", "*.0.0.2"])
     try:
         check("e2e plain HTTP to non-80 port reaches upstream",
               await talk(sock, http(f"localhost:{port}")), "HTTP/1.1 200 OK")
@@ -209,10 +211,16 @@ async def e2e():
               await talk(sock, connect(f"localhost:{port}")), "HTTP/1.1 200 Connection Established")
         check("e2e CONNECT to allowed host written with a trailing dot",
               await talk(sock, connect(f"localhost.:{port}")), "HTTP/1.1 200 Connection Established")
-        check("e2e plain HTTP under pattern reaches upstream",
+        check("e2e plain HTTP by IP literal reaches upstream",
               await talk(sock, http(f"127.0.0.1:{port}")), "HTTP/1.1 200 OK")
-        check("e2e CONNECT under pattern reaches upstream",
-              await talk(sock, connect(f"127.0.0.1:{port}")), "HTTP/1.1 200 Connection Established")
+        check("e2e plain HTTP under pattern is let through to the lookup",
+              await talk(sock, http(f"x.pat.invalid:{port}")), "HTTP/1.1 502 Bad Gateway")
+        check("e2e CONNECT under pattern is let through to the lookup",
+              await talk(sock, connect(f"a.b.pat.invalid:{port}")), "HTTP/1.1 502 Bad Gateway")
+        check("e2e CONNECT to the apex of a pattern denied",
+              await talk(sock, connect(f"pat.invalid:{port}")), "HTTP/1.1 403 Forbidden")
+        check("e2e CONNECT to an address under a pattern denied",
+              await talk(sock, connect(f"127.0.0.2:{port}")), "HTTP/1.1 403 Forbidden")
         check("e2e plain HTTP to subdomain of exact host denied",
               await talk(sock, http(f"sub.localhost:{port}")), "HTTP/1.1 403 Forbidden")
         check("e2e CONNECT to subdomain of exact host denied",

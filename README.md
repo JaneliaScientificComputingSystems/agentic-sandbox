@@ -173,7 +173,8 @@ Like `sandbox-run.sh`, it refuses `/tmp`, `/proc` and `/dev` themselves.
 are the one exception, see "Multi-node jobs"). `scripts/allowlist_proxy.py` runs
 outside the sandbox on a Unix socket and allows `CONNECT`/HTTP to exactly the listed hostnames,
 **on any port**, refusing everything else. A name is that host only, not its subdomains;
-`--allow '*.example.org'` is every host under example.org. The denial summary printed at exit
+`--allow '*.example.org'` is every host under example.org (names only: an address is reached only
+when it is listed itself). The denial summary printed at exit
 tells you which names are missing. A listed name is not trusted to point
 anywhere: the proxy resolves it and refuses it (403) when it resolves to a loopback, link-local
 (169.254), multicast or reserved address, so an allowed name cannot be used to reach services on

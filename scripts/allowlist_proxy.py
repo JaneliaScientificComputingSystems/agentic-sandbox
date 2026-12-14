@@ -16,7 +16,9 @@ Allowlist entries are hostnames (case-insensitive; a leading dot is ignored,
 so ".example.com" and "example.com" mean the same thing). An entry matches
 exactly itself: "example.com" does not allow "api.example.com". An entry
 "*.example.com" matches every host under example.com (any depth) but not
-example.com itself. Any port is allowed on an allowed host.
+example.com itself. A pattern matches names only: an address literal is
+allowed only when it is on the list itself. Any port is allowed on an allowed
+host.
 
 A name on the list is not trusted to point anywhere: it is resolved once, here,
 and refused when it resolves to a loopback, link-local, multicast, unspecified
@@ -135,9 +137,15 @@ def normalize_allowlist(entries: list) -> list:
 
 def host_allowed(host: str, allowlist: list) -> bool:
     host = normalize_host(host)
-    return bool(host) and any(
-        host.endswith(a[1:]) if a.startswith("*.") else host == a for a in allowlist
-    )
+    if not host:
+        return False
+    if host in allowlist:
+        return True
+    # A pattern is about names. An address is allowed only when it is on the list itself:
+    # "*.0.0.1" must not reach 127.0.0.1, which is connected to without an address check.
+    if is_ip_literal(host):
+        return False
+    return any(a.startswith("*.") and host.endswith(a[1:]) for a in allowlist)
 
 
 def split_hostport(hostport: str, default_port: int) -> Optional[Tuple[str, int]]:
