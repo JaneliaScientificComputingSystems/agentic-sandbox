@@ -922,7 +922,8 @@ CSUB_PID=""
 
 # ---- The per-job record -----------------------------------------------------------------------
 # What the sandboxed command reached, kept where it cannot touch it: every host the proxy allowed,
-# refused or could not reach, with the time, and the csub jobs recorded while the sandbox ran. One
+# refused or could not reach, with the time, how each connection ended, and the csub jobs
+# recorded while the sandbox ran. One
 # small file per run under ~/.agentic-sandbox/records/<date>/, written at exit, and only when there is something
 # to record (a run without --allow and --csub has nothing). $HOME is not bound into the sandbox,
 # so a later run cannot rewrite an earlier record. SANDBOX_RECORD=off turns it off.
@@ -950,7 +951,7 @@ prune_records() {  # day directories older than SANDBOX_RECORD_DAYS (default 30)
 write_record() {  # $1 = exit status of the command
   [[ "${SANDBOX_RECORD:-on}" != off && ${DRY_RUN:-0} -eq 0 && -n "${JOB_DIR:-}" ]] || return 0
   local plog="" jobs="" dir file
-  [[ -n "${PROXY_DIR:-}" && -s "$PROXY_DIR/proxy.log" ]] && grep -qE '^\[allowlist_proxy\] [0-9T:-]+ (ALLOW|DENY|BAD|FAIL) ' "$PROXY_DIR/proxy.log" 2>/dev/null && plog="$PROXY_DIR/proxy.log"
+  [[ -n "${PROXY_DIR:-}" && -s "$PROXY_DIR/proxy.log" ]] && grep -qE '^\[allowlist_proxy\] [0-9T:-]+ (ALLOW|DENY|BAD|FAIL|END) ' "$PROXY_DIR/proxy.log" 2>/dev/null && plog="$PROXY_DIR/proxy.log"
   if [[ ${WANT_CSUB:-0} -eq 1 ]]; then jobs="$(record_csub_jobs)" || jobs=""; fi
   [[ -n "$plog" || -n "$jobs" ]] || return 0
   dir="$HOME/.agentic-sandbox/records/$(date +%Y-%m-%d)"
@@ -970,8 +971,8 @@ write_record() {  # $1 = exit status of the command
     echo
     echo "## Network (every request the proxy saw)"
     if [[ -n "$plog" ]]; then
-      grep -E '^\[allowlist_proxy\] [0-9T:-]+ (ALLOW|DENY|BAD|FAIL) ' "$plog" | sed 's/^\[allowlist_proxy\] //; s/ (peer=[^)]*)$//' | head -5000
-      [[ "$(grep -cE '^\[allowlist_proxy\] [0-9T:-]+ (ALLOW|DENY|BAD|FAIL) ' "$plog")" -le 5000 ]] || echo "(more than 5000 lines; the rest is not kept)"
+      grep -E '^\[allowlist_proxy\] [0-9T:-]+ (ALLOW|DENY|BAD|FAIL|END) ' "$plog" | sed 's/^\[allowlist_proxy\] //; s/ (peer=[^)]*)$//' | head -5000
+      [[ "$(grep -cE '^\[allowlist_proxy\] [0-9T:-]+ (ALLOW|DENY|BAD|FAIL|END) ' "$plog")" -le 5000 ]] || echo "(more than 5000 lines; the rest is not kept)"
     else
       echo "none"
     fi

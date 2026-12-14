@@ -746,11 +746,12 @@ s_32() {
   SANDBOX_RECORD=on "$SANDBOX_RUN" -- true >/dev/null 2>&1
   check "a run without --allow or --csub writes no record" "$(ls "$RD" 2>/dev/null | sort)" "$before"
   if have_net; then
-    SANDBOX_RECORD=on "$SANDBOX_RUN" --allow example.com --allow unresolved.invalid -- bash -c 'curl -s -o /dev/null -m 15 https://example.com/; curl -s -o /dev/null -m 8 https://denied.invalid/; curl -s -o /dev/null -m 8 https://unresolved.invalid/; exit 0' "rec-test-$$" >/dev/null 2>&1
+    SANDBOX_RECORD=on "$SANDBOX_RUN" --allow example.com --allow unresolved.invalid -- bash -c 'curl -s -o /dev/null -m 15 https://example.com/; curl -s -o /dev/null -m 8 https://denied.invalid/; curl -s -o /dev/null -m 8 https://unresolved.invalid/; curl -s -o /dev/null -m 15 https://example.com/; exit 0' "rec-test-$$" >/dev/null 2>&1
     after=$(ls "$RD" 2>/dev/null | sort)
     new=$(comm -13 <(echo "$before") <(echo "$after") | head -1)
-    check "a run with --allow writes one record, outside the sandbox, with what was allowed, refused and not reached" \
-      "$(comm -13 <(echo "$before") <(echo "$after") | grep -c .),$(grep -cE '^[0-9T:-]+ ALLOW CONNECT example.com:443$' "$RD/$new" 2>/dev/null),$(grep -cE '^[0-9T:-]+ DENY CONNECT denied.invalid:443$' "$RD/$new" 2>/dev/null),$(grep -cE '^[0-9T:-]+ FAIL CONNECT unresolved.invalid:443: lookup failed: ' "$RD/$new" 2>/dev/null),$(grep -c '^exit:      0$' "$RD/$new" 2>/dev/null)" "1,1,1,1,1"
+    # example.com is fetched twice: the first connection has ended, and is in the record, by the time the second is set up.
+    check "a run with --allow writes one record, outside the sandbox, with what was allowed, refused and not reached, and how a connection ended" \
+      "$(comm -13 <(echo "$before") <(echo "$after") | grep -c .),$(grep -cE '^[0-9T:-]+ ALLOW CONNECT example.com:443$' "$RD/$new" 2>/dev/null),$(grep -qE '^[0-9T:-]+ END CONNECT example.com:443: (client|remote) closed; [0-9]+ bytes down, [0-9]+ up, [0-9.]+ s$' "$RD/$new" 2>/dev/null && echo ended),$(grep -cE '^[0-9T:-]+ DENY CONNECT denied.invalid:443$' "$RD/$new" 2>/dev/null),$(grep -cE '^[0-9T:-]+ FAIL CONNECT unresolved.invalid:443: lookup failed: ' "$RD/$new" 2>/dev/null),$(grep -c '^exit:      0$' "$RD/$new" 2>/dev/null)" "1,2,ended,1,1,1"
     # Old day directories go when a record is written; anything else in records/ stays.
     OLDR="$HOME/.agentic-sandbox/records/2001-01-01"; KEEPR="$HOME/.agentic-sandbox/records/not-a-day-$$"
     mkdir -p "$OLDR" "$KEEPR" && : > "$OLDR/x.log"
