@@ -537,11 +537,11 @@ s_23() {
   check "--dry-run left no container and no per-job state" "$(conmons),$(state_dirs)" "0,$BASE_STATE"
   RD="$HOME/.agentic-sandbox/records/$(date +%Y-%m-%d)"
   before=$(ls "$RD" 2>/dev/null | sort)
-  SANDBOX_RECORD=on "$PODMAN_RUN" --allow example.com -- bash -c 'curl -s -o /dev/null -m 15 https://example.com/; curl -s -o /dev/null -m 8 https://denied.invalid/; exit 0' "rec-test-$$" >/dev/null 2>&1
+  SANDBOX_RECORD=on "$PODMAN_RUN" --allow example.com --allow unresolved.invalid -- bash -c 'curl -s -o /dev/null -m 15 https://example.com/; curl -s -o /dev/null -m 8 https://denied.invalid/; curl -s -o /dev/null -m 8 https://unresolved.invalid/; exit 0' "rec-test-$$" >/dev/null 2>&1
   after=$(ls "$RD" 2>/dev/null | sort)
   new=$(comm -13 <(echo "$before") <(echo "$after") | head -1)
-  check "a run with --allow writes one record, outside the container, with what was allowed and refused" \
-    "$(comm -13 <(echo "$before") <(echo "$after") | grep -c .),$(grep -cE '^[0-9T:-]+ ALLOW CONNECT example.com:443$' "$RD/$new" 2>/dev/null),$(grep -cE '^[0-9T:-]+ DENY CONNECT denied.invalid:443$' "$RD/$new" 2>/dev/null)" "1,1,1"
+  check "a run with --allow writes one record, outside the container, with what was allowed, refused and not reached" \
+    "$(comm -13 <(echo "$before") <(echo "$after") | grep -c .),$(grep -cE '^[0-9T:-]+ ALLOW CONNECT example.com:443$' "$RD/$new" 2>/dev/null),$(grep -cE '^[0-9T:-]+ DENY CONNECT denied.invalid:443$' "$RD/$new" 2>/dev/null),$(grep -cE '^[0-9T:-]+ FAIL CONNECT unresolved.invalid:443: lookup failed: ' "$RD/$new" 2>/dev/null)" "1,1,1,1"
   # Old day directories go when a record is written; anything else in records/ stays.
   OLDR="$HOME/.agentic-sandbox/records/2001-01-01"; KEEPR="$HOME/.agentic-sandbox/records/not-a-day-$$"
   mkdir -p "$OLDR" "$KEEPR" && : > "$OLDR/x.log"

@@ -212,7 +212,7 @@ all of this off.
 `bwrap` or `podman` command, the proxy and broker it would start, and (for bwrap) the environment the
 command would get, without starting the sandbox, the proxy or the broker; values passed with `--env`
 are not shown. After a real run in which the proxy saw a request or csub recorded a job, a record is in `~/.agentic-sandbox/records/<date>/<job>.log`:
-the command, its exit status, every host the proxy allowed or refused with the time, and the csub
+the command, its exit status, every host the proxy allowed, refused or could not reach (and why) with the time, and the csub
 jobs recorded while the sandbox ran. `$HOME` is not bound into the sandbox unless you bind it yourself,
 so the sandboxed process cannot change a record. `SANDBOX_RECORD=off` in the environment turns it off. Records
 older than 30 days are removed when a new one is written; `SANDBOX_RECORD_DAYS` changes the number, and
