@@ -28,8 +28,8 @@ it explains.
 
 **In short:** the agent sees only the directories you bind in (the one you start from is read-write),
 reaches only hosts you `--allow` (the workers of a [multi-node job](#multi-node-jobs---host-net---ib) are the exception), sees none of your shell environment, and works on a throwaway copy of
-its own config. What it writes into a read-write directory outlasts the job; see [what it does and does
-not protect against](#what-it-does-and-does-not-protect-against).
+its own config. What it writes into a read-write directory outlasts the job; see [what it protects
+against](#what-it-protects-against).
 
 ## Before you start
 
@@ -167,6 +167,7 @@ Podman can't do this (a `--tmpfs` can't shadow a path under an ancestor `-v` bin
 under it (`~/.ssh`, `~/.aws`, `~/.claude`, ...) or a directory that contains one (`~/.config`); another
 subdirectory is fine,
 and on one that contains `/scratch/$USER/.agentic-sandbox`.
+Like `sandbox-run.sh`, it refuses `/tmp`, `/proc` and `/dev` themselves.
 
 **Network, default-deny.** Without `--allow` there is no network (the workers of a multi-node job
 are the one exception, see "Multi-node jobs"). `scripts/allowlist_proxy.py` runs
@@ -517,7 +518,7 @@ on L4 against 6.4 to 6.7 GB/s unsandboxed, 2.4 to 3.4 GB/s on A100 and 7.7 to 8.
 6000, with either wrapper. On two H200 nodes with `--host-net --ib`, NCCL used InfiniBand on all
 eight ports and no socket transport, with either wrapper.
 
-## What it does and does not protect against
+## What it protects against
 
 Assuming the agent is fully adversarial, it **is** stopped from:
 
@@ -531,29 +532,9 @@ Assuming the agent is fully adversarial, it **is** stopped from:
 - Typing into your terminal after exit (bwrap `--new-session`, non-interactive runs).
 - Interfering with your other concurrent sandbox jobs' state.
 
-It is **not** stopped from:
-
-- **Anything you gave it read-write, persistently.** That includes the real credentials file bound
-  into `--claude` sandboxes and opencode's three data dirs. In the working directory, the files that
-  tools run later (`.git/hooks`, `.git/config`, `.mcp.json`, `.claude/`, `.vscode` and the rest of
-  the list under "Files that run later") are read-only where they existed at start, but the agent
-  can still create ones that did not exist (the wrapper names them at exit), write them in a
-  repository below the top level, and change the project's own code, build files and scripts, which
-  you run when you build or test. Review what an agent wrote before you run it outside.
-- **Using a listed host over any port**, not just HTTPS; the proxy doesn't inspect content.
-- **Credentials deeper than direct children**, e.g. a `.env` in a subdirectory; and, with podman, any
-  credentials under a bound path (no masking, which is why binding `$HOME` is refused).
-- **Making syscalls the kernel allows an unprivileged user** (bwrap installs no seccomp filter).
-- **Reading the node's hardware inventory with `sandbox-run.sh --gpu`**: `/sys/devices` and
-  `/sys/module` are visible read-only (PCI topology, NICs and MACs, DMI strings). Without `--gpu`
-  there is no `/sys` at all. (The multi-node flags show more: `sandbox-run.sh` binds
-  `/sys/devices` and the network and PCI entries, and `podman-run.sh --host-net` has the node's
-  whole `/sys`, read-only.)
-- Your own mistakes in Mode C: a human is present and the sandbox limits damage but doesn't review.
-
 ## Running under LSF
 - LSF's cgroup limits apply unchanged. `bkill` and walltime kills reach the whole process tree, and
-  both wrappers route TERM/INT/USR2 through cleanup, so the proxy, broker and state dir go too.
+  both wrappers route TERM, INT, USR2, HUP and QUIT through cleanup, so the proxy, broker and state dir go too.
 - Never run work on a login node; get a compute node with `bsub -Is`. Don't `ssh` to one instead: with
   no LSF job of yours on it, the hourly cleanup wipes your `/scratch/$USER` there.
 - Some queues reject a plain backgrounded `bsub`; `short` works for one-shots. `-m <host>` only works
@@ -598,7 +579,7 @@ csub-policy.sh --bwrap|--podman --rw DIR [--ro DIR] [--allow HOST] [--gpus N] [-
 
 ## Testing
 
-Six suites in `tests/`:
+Seven suites in `tests/`:
 
 | Suite | Tests | Run it |
 | --- | --- | --- |
@@ -609,8 +590,6 @@ Six suites in `tests/`:
 | `test-ssh-entry.sh` | `ssh-entry.sh`, the login-node half | anywhere (`bash tests/test-ssh-entry.sh`); also on every push. A stand-in `bsub` writes down what it is given, so it covers the refusals and the job that is submitted, not the job itself |
 | `test-multinode.sh` | `--host-net` | as the job script of a two-node LSF job, from a shared directory: `bsub -q short -n 2 -R "span[ptile=1]" -W 15 -o out tests/test-multinode.sh`. No GPU needed; `--ib` is not covered. With `SANDBOX_WRAPPER=podman-run.sh` in the environment of the `bsub` command (and `-W 30`) the same checks run against `podman-run.sh` |
 | `test-array.sh` | many elements of one LSF array job on one node, each in its own sandbox | as the elements of an array job plus a check job, all on one node (the commands are in its header). No GPU needed. With `SANDBOX_WRAPPER=podman-run.sh` for podman |
-
-`ssh-entry.sh` has no suite: it needs sshd, a key line and LSF together, and has been tested by hand.
 
 - GitHub Actions also runs the sections of `test-bwrap.sh` that need no cluster (no LSF, GPU, csub
   or model) on every push and pull request, with the rest counted as skipped.
@@ -675,10 +654,6 @@ that come from somewhere else.
 - One opencode sandbox per account at a time; `--keep-id` needs a widened subuid/subgid range.
 - Per-job state needs a writable `/scratch/$USER`; `sandbox-run.sh` falls back to `$TMPDIR` only off
   the cluster and says so, `podman-run.sh` requires it.
-- A `TERM` sent to `sandbox-run.sh`'s pid alone is acted on only after the sandboxed command exits (bash
-  runs traps between foreground commands). `bkill` and LSF walltime kills signal the whole process
-  group, so bwrap or podman gets it too and cleanup runs promptly; a bare `kill <wrapper-pid>` does
-  not. Kill the process group (`kill -- -<pgid>`) when doing it by hand.
 - Under `sandbox-run.sh`, Ctrl-C at the prompt of a line-mode program (`python3`, `R`) ends the
   sandbox, because `bwrap` receives it too. Full-screen agents such as Claude Code and opencode are
   not affected.

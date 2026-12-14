@@ -3,6 +3,31 @@
 Newest first. Behaviour changes only; see `git log` for everything else, including the test results
 behind each change.
 
+## 2026-12-14
+
+From a review of the whole repository before the announcement.
+
+- **Files that run later: a name of the wrong type is read-only too** (both wrappers). A
+  `.vscode` that is a file, or a `.mcp.json` that is a directory, was left writable and was not
+  named at exit when it changed. Whatever exists under one of those names at start is now
+  mounted read-only.
+- **`podman-run.sh` refuses `/tmp`, `/proc` and `/dev` as mounts,** as `sandbox-run.sh` does, and
+  `~/.codex` with the other credential directories.
+- **`podman-run.sh` started with stdin closed** (`podman-run.sh ... <&-`) stopped with "Bad file
+  descriptor". It starts, and the command reads end of file.
+- **A lost terminal (HUP) and Ctrl-\ (QUIT) go through the cleanup** (both wrappers), like TERM,
+  INT and USR2. The wrapper exits 129 or 131, and the proxy, the broker and the per-job
+  directory are removed.
+- **`--csub`: a `--ro` directory inside the working directory stays read-only for child jobs when
+  another `--rw` path has a space in its name** (`sandbox-run.sh`). The two paths were compared
+  as one string.
+- **`--csub`: the check for a broker with `--envelope-mount` reads the whole help text first**
+  (both wrappers). It could report a good broker as too old.
+- **A `core.hooksPath` with control characters is not followed** (both wrappers), so it cannot
+  reach the terminal through the start note or the exit report.
+- **Tests:** the record checks in `test-bwrap.sh` and `test-podman.sh` remove only the records
+  of their own runs. They removed every record written while they ran.
+
 ## 2026-12-08
 
 - **`sandbox-run.sh --gpu` on the B300 nodes.** Some GPUs on those nodes are in a second PCI

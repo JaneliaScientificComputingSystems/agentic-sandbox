@@ -412,7 +412,9 @@ s_19() {
 # undo for itself, so env puts it back for the wrapper.
 signal_alone() {  # $1 = signal, $2 = N
   local wp rc how=prompt
-  env --default-signal=INT "$SANDBOX_RUN" -- sleep "$2" >/dev/null 2>&1 &
+  # INT is ignored in a background command, and HUP in a batch job that was started with it
+  # ignored; a signal ignored at start cannot be trapped, so both are put back to the default.
+  env --default-signal=INT,HUP "$SANDBOX_RUN" -- sleep "$2" >/dev/null 2>&1 &
   wp=$!
   for _ in $(seq 60); do pgrep -u "$(id -u)" -f "^sleep $2\$" >/dev/null && break; sleep 0.5; done
   pgrep -u "$(id -u)" -f "^sleep $2\$" >/dev/null || { kill -KILL "$wp" 2>/dev/null; echo "the command never started"; return; }
@@ -442,6 +444,7 @@ s_20() {
   check "TERM to the wrapper alone: exit 143 at once, the command gone, no state dir left" "$(signal_alone TERM 3197)" "143,prompt,0,$BASE_STATE"
   check "INT to the wrapper alone: exit 130 at once, the command gone, no state dir left" "$(signal_alone INT 3198)" "130,prompt,0,$BASE_STATE"
   check "USR2 to the wrapper alone (LSF's walltime warning): exit 140 at once, the command gone, no state dir left" "$(signal_alone USR2 3199)" "140,prompt,0,$BASE_STATE"
+  check "HUP to the wrapper alone (a lost terminal): exit 129 at once, the command gone, no state dir left" "$(signal_alone HUP 3200)" "129,prompt,0,$BASE_STATE"
   OUT=$(echo piped | "$SANDBOX_RUN" -- cat 2>&1)
   check "the command still reads the wrapper's stdin" "$OUT" "piped"
   OUT=$("$SANDBOX_RUN" -- bash -c 'cat; echo "rc=$?"' <&- 2>&1)
@@ -687,6 +690,10 @@ s_30() {
   check "files of that kind created during the run are named at exit" "$OUT" "3"
   OUT=$(cd "$R2" && "$SANDBOX_RUN" -- true 2>&1 | wc -l | tr -d ' ')
   check "nothing is reported when nothing new appeared" "$OUT" "0"
+  local WK="$TR/wrongkind"; mkdir -p "$WK/.mcp.json"; : > "$WK/.vscode"
+  OUT=$(cd "$WK" && "$SANDBOX_RUN" -- bash -c 'rmdir .mcp.json 2>/dev/null; rm -f .vscode 2>/dev/null; touch .mcp.json/x 2>/dev/null; echo ran' 2>/dev/null)
+  check "a name of that kind that is the wrong type (.mcp.json a directory, .vscode a file) is read-only too" \
+    "$OUT,$([[ -d "$WK/.mcp.json" && -f "$WK/.vscode" && ! -e "$WK/.mcp.json/x" ]] && echo untouched || echo CHANGED)" "ran,untouched"
   OUT=$(cd "$R3" && "$SANDBOX_RUN" --no-protect -- bash -c 'echo x > .git/hooks/pre-commit && git config user.name agent && echo writable' 2>/dev/null)
   check "--no-protect leaves them writable" "$OUT,$([[ -e "$R3/.git/hooks/pre-commit" ]] && echo 1 || echo 0)" "writable,1"
   OUT=$(cd "$TR" && "$SANDBOX_RUN" --rw "$R" --ro "$R/.git" -- bash -c "touch $R/.git/x 2>/dev/null && echo WRITABLE || echo still-read-only" 2>/dev/null)
@@ -739,23 +746,23 @@ s_32() {
   SANDBOX_RECORD=on "$SANDBOX_RUN" -- true >/dev/null 2>&1
   check "a run without --allow or --csub writes no record" "$(ls "$RD" 2>/dev/null | sort)" "$before"
   if have_net; then
-    SANDBOX_RECORD=on "$SANDBOX_RUN" --allow example.com -- bash -c 'curl -s -o /dev/null -m 15 https://example.com/; curl -s -o /dev/null -m 8 https://denied.invalid/; exit 0' >/dev/null 2>&1
+    SANDBOX_RECORD=on "$SANDBOX_RUN" --allow example.com -- bash -c 'curl -s -o /dev/null -m 15 https://example.com/; curl -s -o /dev/null -m 8 https://denied.invalid/; exit 0' "rec-test-$$" >/dev/null 2>&1
     after=$(ls "$RD" 2>/dev/null | sort)
     new=$(comm -13 <(echo "$before") <(echo "$after") | head -1)
     check "a run with --allow writes one record, outside the sandbox, with what was allowed and refused" \
       "$(comm -13 <(echo "$before") <(echo "$after") | grep -c .),$(grep -cE '^[0-9T:-]+ ALLOW CONNECT example.com:443$' "$RD/$new" 2>/dev/null),$(grep -cE '^[0-9T:-]+ DENY CONNECT denied.invalid:443$' "$RD/$new" 2>/dev/null),$(grep -c '^exit:      0$' "$RD/$new" 2>/dev/null)" "1,1,1,1"
-    [[ -n "$new" ]] && rm -f "$RD/$new"
-    TEST_MARK="$RD/.mark-$$"; : > "$TEST_MARK"
     # Old day directories go when a record is written; anything else in records/ stays.
     OLDR="$HOME/.agentic-sandbox/records/2001-01-01"; KEEPR="$HOME/.agentic-sandbox/records/not-a-day-$$"
     mkdir -p "$OLDR" "$KEEPR" && : > "$OLDR/x.log"
-    SANDBOX_RECORD=on "$SANDBOX_RUN" --allow example.com -- bash -c 'curl -s -o /dev/null -m 15 https://example.com/; exit 0' >/dev/null 2>&1
+    SANDBOX_RECORD=on "$SANDBOX_RUN" --allow example.com -- bash -c 'curl -s -o /dev/null -m 15 https://example.com/; exit 0' "rec-test-$$" >/dev/null 2>&1
     check "writing a record removes day directories older than 30 days and nothing else" "$([[ -e "$OLDR" ]] && echo old-kept || echo old-gone),$([[ -d "$KEEPR" ]] && echo other-kept || echo other-gone)" "old-gone,other-kept"
     mkdir -p "$OLDR" && : > "$OLDR/x.log"
-    SANDBOX_RECORD=on SANDBOX_RECORD_DAYS=0 "$SANDBOX_RUN" --allow example.com -- bash -c 'curl -s -o /dev/null -m 15 https://example.com/; exit 0' >/dev/null 2>&1
+    SANDBOX_RECORD=on SANDBOX_RECORD_DAYS=0 "$SANDBOX_RUN" --allow example.com -- bash -c 'curl -s -o /dev/null -m 15 https://example.com/; exit 0' "rec-test-$$" >/dev/null 2>&1
     check "SANDBOX_RECORD_DAYS=0 keeps them" "$([[ -e "$OLDR" ]] && echo old-kept || echo old-gone)" "old-kept"
-    rm -rf "$OLDR" "$KEEPR"; find "$RD" -newer "$TEST_MARK" -name '*.log' -delete 2>/dev/null
-    rm -f "$TEST_MARK"
+    rm -rf "$OLDR" "$KEEPR"
+    # Only the records of the runs above (their command carries the marker): the directory is the
+    # user's real one and may hold records of other sandboxes that ended meanwhile.
+    grep -l -F -- "rec-test-$$" "$RD"/*.log 2>/dev/null | xargs -r rm -f
   else
     skip "the record of allowed and refused hosts needs the network"
   fi

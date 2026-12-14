@@ -118,7 +118,8 @@ fi
 # confirmed live: piping input into this script and running `-- cat` produced no output at all
 # once `podman run` moved to the background. fd 3 keeps the original stdin (tty, pipe, or
 # redirected file, whatever it actually is) reachable via `<&3` when launching podman.
-exec 3<&0
+# Started with stdin closed, there is nothing to keep, and the command gets /dev/null.
+{ exec 3<&0; } 2>/dev/null || exec 3</dev/null
 
 # Physical path, so running the script through a symlink still finds allowlist_proxy.py and
 # relay.py next to it.
@@ -161,6 +162,13 @@ STATE_PARENT_P="$(realpath -m -- "$SANDBOX_STATE_PARENT" 2>/dev/null || echo "$S
 refuse_wide_mount() {
   # $1 = flag, $2 = canonical path. "${2%/}/" so that / is a prefix of everything.
   local pre="${2%/}/"
+  # The node's /tmp holds Kerberos caches, agent sockets and podman's own runtime directory;
+  # /proc and /dev are the container's own. sandbox-run.sh refuses the same ones.
+  case "$2" in
+    /tmp|/proc|/dev)
+      echo "podman-run.sh: $1 $2: refusing to mount $2: the container has its own. Use a directory beneath it." >&2
+      exit 1 ;;
+  esac
   if [[ "$2" == "$HOME_P" || "$HOME_P" == "$pre"* ]]; then
     echo "podman-run.sh: $1 $2: refusing to mount your home directory (or a directory above it). There is no credential masking under podman; mount the specific subdirectory you need." >&2
     exit 1
@@ -169,7 +177,7 @@ refuse_wide_mount() {
   # gcloud and gh). sandbox-run.sh masks or refuses these; here nothing can hide them.
   local c
   for c in .ssh .aws .azure .kube .config/gcloud .docker .gnupg .config/gh .config/git .claude \
-           .cache/huggingface .config/opencode .local/share/opencode .config/containers; do
+           .codex .cache/huggingface .config/opencode .local/share/opencode .config/containers; do
     if [[ "$2" == "$HOME_P/$c" || "$2" == "$HOME_P/$c/"* || "$HOME_P/$c" == "$pre"* ]]; then
       echo "podman-run.sh: $1 $2: refusing to mount a directory that is, is inside, or contains ~/$c, which holds credentials. There is no credential masking under podman; mount a directory without them." >&2
       exit 1
@@ -372,6 +380,9 @@ trap early_cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 140' USR2
+# A lost terminal (HUP) and Ctrl-\ (QUIT) end bash the same way, without the EXIT trap.
+trap 'exit 129' HUP
+trap 'exit 131' QUIT
 
 SANDBOX_CFG_ROOT=""
 CLAUDE_CFG=""
@@ -802,17 +813,17 @@ PROTECTED=()   # what was mounted read-only, for the in-sandbox README
 WATCHED=()     # absent at start; reported if present at exit
 LINKED=()      # not mounted because a symlink is involved
 declare -A PROTECT_SEEN=()
-protect_one() {  # $1 = dir|file, $2 = path
-  local p="$2"
+protect_one() {  # $1 = path
+  local p="$1"
   [[ -z "${PROTECT_SEEN[$p]:-}" ]] || return 0
   PROTECT_SEEN[$p]=1
   user_named "$p" && return 0
   [[ "$(eff_mode "$p")" == rw ]] || return 0
   if [[ -L "$p" ]] || { [[ -e "$p" ]] && ! plain_path "$p"; }; then LINKED+=("$p"); return 0; fi
   if [[ ! -e "$p" ]]; then WATCHED+=("$p"); return 0; fi
-  if { [[ "$1" == dir && -d "$p" ]] || [[ "$1" == file && -f "$p" ]]; }; then
-    extra_mount ro "$p" PROTECT_VOLUMES; PROTECTED+=("$p")
-  fi
+  # Whatever is there, also when it is not the kind expected (.vscode as a file, .mcp.json as a
+  # directory): left writable, it could be swapped for the real thing with nothing reported.
+  extra_mount ro "$p" PROTECT_VOLUMES; PROTECTED+=("$p")
   return 0
 }
 protect_root() {  # $1 = a directory that is writable in the container
@@ -825,7 +836,7 @@ protect_root() {  # $1 = a directory that is writable in the container
     elif [[ -d "$p" ]]; then
       if [[ "$(eff_mode "$p")" == rw ]] && ! user_named "$p"; then extra_mount rw "$p" PROTECT_VOLUMES; fi
     elif [[ -f "$p" ]]; then
-      protect_one file "$p"; skip+="$x "       # .git as a file: a worktree or submodule pointer
+      protect_one "$p"; skip+="$x "       # .git as a file: a worktree or submodule pointer
     else
       # Not there yet (.git before a clone or `git init`): watched as one name, so that a new
       # repository is reported once and not once per file inside it.
@@ -833,8 +844,8 @@ protect_root() {  # $1 = a directory that is writable in the container
       skip+="$x "
     fi
   done
-  for x in "${PROTECT_DIRS[@]}"; do [[ "$skip" == *" ${x%%/*} "* ]] || protect_one dir "$root/$x"; done
-  for x in "${PROTECT_FILES[@]}"; do [[ "$skip" == *" ${x%%/*} "* ]] || protect_one file "$root/$x"; done
+  for x in "${PROTECT_DIRS[@]}"; do [[ "$skip" == *" ${x%%/*} "* ]] || protect_one "$root/$x"; done
+  for x in "${PROTECT_FILES[@]}"; do [[ "$skip" == *" ${x%%/*} "* ]] || protect_one "$root/$x"; done
   # A hooks directory named in .git/config. git itself reads the file (from /, so that no
   # repository on the host is consulted); the value is the sandboxed process's to write, so it is
   # used only as a plain relative path inside this directory, and each directory on the way to
@@ -842,13 +853,13 @@ protect_root() {  # $1 = a directory that is writable in the container
   if [[ "$skip" != *" .git "* && -f "$root/.git/config" ]] && command -v git >/dev/null 2>&1; then
     hp="$(cd / && git config --file "$root/.git/config" --includes --get core.hooksPath 2>/dev/null || true)"
     hp="${hp%/}"
-    if [[ -n "$hp" && "$hp" != /* && "$hp" != "~"* && "$hp" != . && "/$hp/" != */../* && "/$hp/" != */./* && "$hp" != *$'\n'* ]]; then
+    if [[ -n "$hp" && "$hp" != /* && "$hp" != "~"* && "$hp" != . && "/$hp/" != */../* && "/$hp/" != */./* && "$hp" != *[[:cntrl:]]* ]]; then
       p="$root"
       while [[ "$hp" == */* ]]; do
         part="${hp%%/*}"; hp="${hp#*/}"; p="$p/$part"
         if [[ -d "$p" && ! -L "$p" ]] && plain_path "$p" && [[ "$(eff_mode "$p")" == rw ]] && ! user_named "$p"; then extra_mount rw "$p" PROTECT_VOLUMES; fi
       done
-      protect_one dir "$p/$hp"
+      protect_one "$p/$hp"
     fi
   fi
   return 0
@@ -1005,7 +1016,7 @@ cleanup() {
   trap '' PIPE
   # bkill sends INT, then TERM, then KILL. The first one brings us here; without this the
   # second would run its own `exit` trap in the middle of cleanup and skip the rest of it.
-  trap '' TERM INT USR2
+  trap '' TERM INT USR2 HUP QUIT
   # IMPORTANT: this function's own LAST command's exit status becomes the script's real exit
   # code, silently overriding whatever `exit N` triggered it -- bash only honors the original
   # N if the EXIT trap itself doesn't leave a nonzero status behind. Confirmed live: an
@@ -1233,7 +1244,10 @@ if [[ $WANT_CSUB -eq 1 ]]; then
   # was previously a warning that an unattended run never reads.
   CSUB_ENV_ARGS=()
   if [[ "${CSUB_ENVELOPE:-on}" != off ]]; then
-    if ! (cd "$CSUB_BROKER_CWD" && exec $CSUB_BROKER --help) 2>&1 | grep -q -- --envelope-mount; then
+    # Into a variable first: `grep -q` stops reading at the first match, and under pipefail a
+    # broker still writing its help would then count as one without the option.
+    broker_help="$(cd "$CSUB_BROKER_CWD" && exec $CSUB_BROKER --help 2>&1)" || true
+    if [[ "$broker_help" != *--envelope-mount* ]]; then
       echo "podman-run.sh: --csub: this csub-broker has no --envelope-mount (needs csub with #13), so requests would be bounded by the policy only. Upgrade csub, or set CSUB_ENVELOPE=off to accept that." >&2
       exit 1
     fi

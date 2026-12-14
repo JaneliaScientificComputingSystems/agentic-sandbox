@@ -389,6 +389,9 @@ BWRAP_PID=""
 trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 140' USR2
+# A lost terminal (HUP) and Ctrl-\ (QUIT) end bash the same way, without the EXIT trap.
+trap 'exit 129' HUP
+trap 'exit 131' QUIT
 new_cfg_root() {
   [[ -n "$SANDBOX_CFG_ROOT" ]] && return 0
   SANDBOX_CFG_ROOT="$JOB_DIR/cfg"
@@ -651,17 +654,17 @@ PROTECTED=()   # what was bound read-only, for the in-sandbox README
 WATCHED=()     # absent at start; reported if present at exit
 LINKED=()      # not bound because a symlink is involved
 declare -A PROTECT_SEEN=()
-protect_one() {  # $1 = dir|file, $2 = path
-  local p="$2"
+protect_one() {  # $1 = path
+  local p="$1"
   [[ -z "${PROTECT_SEEN[$p]:-}" ]] || return 0
   PROTECT_SEEN[$p]=1
   user_named "$p" && return 0
   [[ "$(eff_mode "$p")" == rw ]] || return 0
   if [[ -L "$p" ]] || { [[ -e "$p" ]] && ! plain_path "$p"; }; then LINKED+=("$p"); return 0; fi
   if [[ ! -e "$p" ]]; then WATCHED+=("$p"); return 0; fi
-  if { [[ "$1" == dir && -d "$p" ]] || [[ "$1" == file && -f "$p" ]]; }; then
-    add_bind --ro-bind "$p"; PROTECTED+=("$p")
-  fi
+  # Whatever is there, also when it is not the kind expected (.vscode as a file, .mcp.json as a
+  # directory): left writable, it could be swapped for the real thing with nothing reported.
+  add_bind --ro-bind "$p"; PROTECTED+=("$p")
   return 0
 }
 protect_root() {  # $1 = a directory that is writable inside
@@ -674,7 +677,7 @@ protect_root() {  # $1 = a directory that is writable inside
     elif [[ -d "$p" ]]; then
       if [[ "$(eff_mode "$p")" == rw ]] && ! user_named "$p"; then add_bind --bind "$p"; fi
     elif [[ -f "$p" ]]; then
-      protect_one file "$p"; skip+="$x "       # .git as a file: a worktree or submodule pointer
+      protect_one "$p"; skip+="$x "       # .git as a file: a worktree or submodule pointer
     else
       # Not there yet (.git before a clone or `git init`): watched as one name, so that a new
       # repository is reported once and not once per file inside it.
@@ -682,8 +685,8 @@ protect_root() {  # $1 = a directory that is writable inside
       skip+="$x "
     fi
   done
-  for x in "${PROTECT_DIRS[@]}"; do [[ "$skip" == *" ${x%%/*} "* ]] || protect_one dir "$root/$x"; done
-  for x in "${PROTECT_FILES[@]}"; do [[ "$skip" == *" ${x%%/*} "* ]] || protect_one file "$root/$x"; done
+  for x in "${PROTECT_DIRS[@]}"; do [[ "$skip" == *" ${x%%/*} "* ]] || protect_one "$root/$x"; done
+  for x in "${PROTECT_FILES[@]}"; do [[ "$skip" == *" ${x%%/*} "* ]] || protect_one "$root/$x"; done
   # A hooks directory named in .git/config. git itself reads the file (from /, so that no
   # repository on the host is consulted); the value is the sandboxed process's to write, so it is
   # used only as a plain relative path inside this directory, and each directory on the way to
@@ -691,13 +694,13 @@ protect_root() {  # $1 = a directory that is writable inside
   if [[ "$skip" != *" .git "* && -f "$root/.git/config" ]] && command -v git >/dev/null 2>&1; then
     hp="$(cd / && git config --file "$root/.git/config" --includes --get core.hooksPath 2>/dev/null || true)"
     hp="${hp%/}"
-    if [[ -n "$hp" && "$hp" != /* && "$hp" != "~"* && "$hp" != . && "/$hp/" != */../* && "/$hp/" != */./* && "$hp" != *$'\n'* ]]; then
+    if [[ -n "$hp" && "$hp" != /* && "$hp" != "~"* && "$hp" != . && "/$hp/" != */../* && "/$hp/" != */./* && "$hp" != *[[:cntrl:]]* ]]; then
       p="$root"
       while [[ "$hp" == */* ]]; do
         part="${hp%%/*}"; hp="${hp#*/}"; p="$p/$part"
         if [[ -d "$p" && ! -L "$p" ]] && plain_path "$p" && [[ "$(eff_mode "$p")" == rw ]] && ! user_named "$p"; then add_bind --bind "$p"; fi
       done
-      protect_one dir "$p/$hp"
+      protect_one "$p/$hp"
     fi
   fi
   return 0
@@ -998,7 +1001,7 @@ cleanup() {
   trap '' PIPE
   # bkill sends INT, then TERM, then KILL. The first one brings us here; without this the
   # second would run its own `exit` trap in the middle of cleanup and skip the rest of it.
-  trap '' TERM INT USR2
+  trap '' TERM INT USR2 HUP QUIT
   # The sandbox first, when a signal brought us here while it runs: bwrap's inner process dies
   # with it (--die-with-parent), and the kernel then kills everything in its pid namespace.
   [[ -n "$BWRAP_PID" ]] && { kill "$BWRAP_PID" 2>/dev/null; wait "$BWRAP_PID" 2>/dev/null; } || true
@@ -1133,7 +1136,9 @@ if [[ $WANT_CSUB -eq 1 ]]; then
     if [[ "$m" == rw ]]; then
       for r in "${RO_BINDS[@]:-}"; do
         [[ -n "$r" && "$r" == "${cp%/}/"* ]] || continue
-        [[ " ${RW_BINDS[*]:-} " == *" $r "* ]] && continue
+        named_rw=0
+        for w in "${RW_BINDS[@]:-}"; do [[ "$w" == "$r" ]] && named_rw=1; done
+        [[ $named_rw -eq 1 ]] && continue
         echo "sandbox-run.sh: --csub: $cp is passed to child jobs read-only, because $r inside it is read-only here and csub cannot express that. Child jobs need a read-write working directory outside $cp." >&2
         m=ro
         break
@@ -1180,7 +1185,10 @@ if [[ $WANT_CSUB -eq 1 ]]; then
   # envelope that allows nothing"). CSUB_ENVELOPE=off accepts a policy-only broker explicitly.
   CSUB_ENV_ARGS=()
   if [[ "${CSUB_ENVELOPE:-on}" != off ]]; then
-    if ! (cd "$CSUB_BROKER_CWD" && exec $CSUB_BROKER --help) 2>&1 | grep -q -- --envelope-mount; then
+    # Into a variable first: `grep -q` stops reading at the first match, and under pipefail a
+    # broker still writing its help would then count as one without the option.
+    broker_help="$(cd "$CSUB_BROKER_CWD" && exec $CSUB_BROKER --help 2>&1)" || true
+    if [[ "$broker_help" != *--envelope-mount* ]]; then
       echo "sandbox-run.sh: --csub: this csub-broker has no --envelope-mount (needs csub with #13), so requests would be bounded by the policy only. Upgrade csub, or set CSUB_ENVELOPE=off to accept that." >&2
       exit 1
     fi
