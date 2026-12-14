@@ -254,9 +254,17 @@ async def _reject(writer, status: bytes):
     writer.close()
 
 
+# The connections in work. The event loop keeps a task only weakly, and once a client has closed
+# its side nothing else holds the task that still waits for the remote host: without this set the
+# garbage collector ends such a connection where it stands.
+_handlers = set()
+
+
 async def handle_client(reader, writer, allowlist):
     peer = writer.get_extra_info("peername")
     remote_writer = None
+    task = asyncio.current_task()
+    _handlers.add(task)
     try:
         first_line = await asyncio.wait_for(reader.readline(), HEADER_TIMEOUT)
         if not first_line:
@@ -344,6 +352,7 @@ async def handle_client(reader, writer, allowlist):
     except Exception as e:
         log(f"error: {short(str(e))}")
     finally:
+        _handlers.discard(task)
         if remote_writer is not None:
             remote_writer.close()
         writer.close()

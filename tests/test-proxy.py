@@ -181,6 +181,35 @@ async def tunnel(sock, hostport: str, request: bytes) -> str:
     return data.decode("latin1", "replace").split("\r\n")[-1]
 
 
+async def start_waiting_upstream(asked: asyncio.Event, release: asyncio.Event):
+    """An upstream that answers only when told to, after the client has closed its sending side."""
+    async def handle(reader, writer):
+        await reader.read()             # the request, to the end of what the client sends
+        asked.set()
+        await release.wait()
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nlate")
+        await writer.drain()
+        writer.close()
+    return await asyncio.start_server(handle, "127.0.0.1", 0)
+
+
+async def half_closed(sock, hostport: str, request: bytes) -> str:
+    """CONNECT, send a request, close the sending side only, read to the end: the last line that came."""
+    reader, writer = await asyncio.open_unix_connection(sock)
+    writer.write(f"CONNECT {hostport} HTTP/1.1\r\nHost: {hostport}\r\n\r\n".encode())
+    await writer.drain()
+    try:
+        await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 3)
+        writer.write(request)
+        writer.write_eof()
+        data = await asyncio.wait_for(reader.read(), 10)
+    except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+        return "<timeout>"
+    finally:
+        writer.close()
+    return data.decode("latin1", "replace").split("\r\n")[-1]
+
+
 def closed_port() -> int:
     """A local port nothing listens on (bound once, then released)."""
     with socket.socket() as probe:
@@ -199,6 +228,8 @@ async def e2e():
 
     def connect(hostport):
         return f"CONNECT {hostport} HTTP/1.1\r\nHost: {hostport}\r\n\r\n".encode()
+
+    ask = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"    # a request sent through a tunnel
 
     # Allowlist given in mixed case with a leading dot: both must be normalized away.
     # A pattern is tried end to end with a name under .invalid, which never resolves: allowed by
@@ -251,8 +282,18 @@ async def e2e():
               (refused.startswith("HTTP/1.1 502 Bad Gateway: "), "Connect call failed" in refused), (True, True))
         check("e2e plain HTTP to an allowed host that does not answer is a 502 that says why",
               (await talk(sock, http(f"localhost:{dead}"))).startswith("HTTP/1.1 502 Bad Gateway: "), True)
+        # A client that has closed its sending side waits for its answer while other requests pass.
+        asked, release = asyncio.Event(), asyncio.Event()
+        waiting = await start_waiting_upstream(asked, release)
+        late = asyncio.ensure_future(half_closed(sock, f"localhost:{waiting.sockets[0].getsockname()[1]}", ask))
+        await asyncio.wait_for(asked.wait(), 3)
         many = await asyncio.gather(*(talk(sock, http(f"localhost:{port}")) for _ in range(25)))
         check("e2e 25 requests at once all answered", sorted(set(many)), ["HTTP/1.1 200 OK"])
+        release.set()
+        check("e2e a client that closed its sending side still gets an answer that comes after other traffic",
+              await late, "late")
+        waiting.close()
+        await waiting.wait_closed()
         mixed = await asyncio.gather(*(talk(sock, connect(f"evil-localhost:{port}")) if i % 2 else
                                        talk(sock, http(f"localhost:{port}")) for i in range(20)))
         check("e2e allowed and denied requests interleaved keep their own answers",
