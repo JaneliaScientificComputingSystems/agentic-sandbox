@@ -79,25 +79,63 @@ def why(error: BaseException) -> str:
     return re.sub(r"[^ -~]", "?", text)[:MAX_LOGGED_VALUE]
 
 
-async def pipe(reader, writer):
+async def pipe(reader, writer, source: str, sink: str, ended: list) -> int:
     """Copy until EOF, then half-close the far side so it sees the EOF too.
 
     Closing outright on the first EOF would cut off a response still in
     flight the other way (an HTTP client that shuts down its send side after
     the request, for one). The caller closes both ends once both directions
     are done.
+
+    Returns the bytes copied, and appends to `ended` how the copying ended:
+    `<source> closed`, or `<source> error: ...` for a failed read and
+    `<sink> error: ...` for a failed write. Of a connection's two directions
+    the one that ends first says which side ended the connection.
     """
-    try:
-        while True:
+    copied, how = 0, f"{source} closed"
+    while True:
+        try:
             data = await reader.read(65536)
-            if not data:
-                break
+        except OSError as e:
+            how = f"{source} error: {why(e)}"
+            break
+        if not data:
+            break
+        try:
             writer.write(data)
             await writer.drain()
-        if writer.can_write_eof():
-            writer.write_eof()
-    except (ConnectionResetError, BrokenPipeError, OSError):
-        writer.close()
+        except OSError as e:
+            how = f"{sink} error: {why(e)}"
+            break
+        copied += len(data)
+    ended.append(how)
+    try:
+        if how.endswith(" closed"):
+            if writer.can_write_eof():
+                writer.write_eof()
+            return copied
+    except OSError:
+        pass
+    writer.close()
+    return copied
+
+
+async def relay(kind: str, where: str, reader, writer, remote_reader, remote_writer, sent: int = 0):
+    """Copy both ways until both are done, then log how the connection ended.
+
+    The END line names the side that ended it and how (`remote closed`, `client closed`, or an
+    error of either), the bytes that passed each way and the seconds it was open. `sent` is what
+    the proxy already passed to the remote host itself. A tunnel's bytes are encrypted, so a
+    response the remote host cut short reads `remote closed` like one it finished: the bytes and
+    the client's own error tell them apart. A connection still open when the proxy is stopped
+    gets no END line.
+    """
+    started, ended = time.monotonic(), []
+    up, down = await asyncio.gather(
+        pipe(reader, remote_writer, "client", "remote", ended),
+        pipe(remote_reader, writer, "remote", "client", ended),
+    )
+    log(f"END {kind} {where}: {ended[0]}; {down} bytes down, {sent + up} up, {time.monotonic() - started:.1f} s")
 
 
 async def read_headers(reader) -> bytes:
@@ -309,10 +347,7 @@ async def handle_client(reader, writer, allowlist):
                 return
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
-            await asyncio.gather(
-                pipe(reader, remote_writer),
-                pipe(remote_reader, writer),
-            )
+            await relay("CONNECT", f"{host}:{port}", reader, writer, remote_reader, remote_writer)
         else:
             # Plain HTTP: find Host: in the headers already read, forward raw bytes.
             hostport = None
@@ -345,10 +380,7 @@ async def handle_client(reader, writer, allowlist):
                 return
             remote_writer.write(headers)
             await remote_writer.drain()
-            await asyncio.gather(
-                pipe(reader, remote_writer),
-                pipe(remote_reader, writer),
-            )
+            await relay("HTTP", f"{host}:{port}", reader, writer, remote_reader, remote_writer, sent=len(headers))
     except Exception as e:
         log(f"error: {short(str(e))}")
     finally:

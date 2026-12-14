@@ -11,7 +11,9 @@ directly (the same bytes relay.py would hand it from inside a sandbox).
 import asyncio
 import importlib.util
 import os
+import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -181,6 +183,44 @@ async def tunnel(sock, hostport: str, request: bytes) -> str:
     return data.decode("latin1", "replace").split("\r\n")[-1]
 
 
+CUT = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart"
+
+
+async def start_cutting_upstream(reset: bool):
+    """An upstream that ends a response in the middle: it closes after CUT, or resets before any byte."""
+    async def handle(reader, writer):
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+        except asyncio.IncompleteReadError:
+            writer.close()
+            return
+        if reset:
+            # Linger 0 makes the close a reset, not an orderly end.
+            writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            writer.transport.abort()
+            return
+        writer.write(CUT)
+        await writer.drain()
+        writer.close()
+    return await asyncio.start_server(handle, "127.0.0.1", 0)
+
+
+async def to_end(sock, hostport: str, request: bytes) -> int:
+    """CONNECT, send a request through the tunnel and read until the proxy ends it: the bytes that came."""
+    reader, writer = await asyncio.open_unix_connection(sock)
+    writer.write(f"CONNECT {hostport} HTTP/1.1\r\nHost: {hostport}\r\n\r\n".encode())
+    await writer.drain()
+    try:
+        await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 3)
+        writer.write(request)
+        await writer.drain()
+        return len(await asyncio.wait_for(reader.read(), 3))
+    except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+        return -1
+    finally:
+        writer.close()
+
+
 async def start_waiting_upstream(asked: asyncio.Event, release: asyncio.Event):
     """An upstream that answers only when told to, after the client has closed its sending side."""
     async def handle(reader, writer):
@@ -282,6 +322,18 @@ async def e2e():
               (refused.startswith("HTTP/1.1 502 Bad Gateway: "), "Connect call failed" in refused), (True, True))
         check("e2e plain HTTP to an allowed host that does not answer is a 502 that says why",
               (await talk(sock, http(f"localhost:{dead}"))).startswith("HTTP/1.1 502 Bad Gateway: "), True)
+        # How a connection ended. The client reads to the end, so the side that ended it is not a race.
+        cutting, resetting = await start_cutting_upstream(reset=False), await start_cutting_upstream(reset=True)
+        cut, rst = cutting.sockets[0].getsockname()[1], resetting.sockets[0].getsockname()[1]
+        check("e2e a response the upstream cut short reaches the client as far as it went",
+              await to_end(sock, f"localhost:{cut}", ask), len(CUT))
+        check("e2e a tunnel the upstream reset is ended for the client too",
+              await to_end(sock, f"localhost:{rst}", ask), 0)
+        check("e2e CONNECT the client gives up on",
+              await talk(sock, connect(f"127.0.0.1:{cut}")), "HTTP/1.1 200 Connection Established")
+        for server in (cutting, resetting):
+            server.close()
+            await server.wait_closed()
         # A client that has closed its sending side waits for its answer while other requests pass.
         asked, release = asyncio.Event(), asyncio.Event()
         waiting = await start_waiting_upstream(asked, release)
@@ -307,6 +359,14 @@ async def e2e():
     check("proxy log names the denied host", f"DENY CONNECT evil-localhost:{port}" in log, True)
     check("proxy log names the allowed host", f"ALLOW CONNECT localhost:{port}" in log, True)
     check("proxy log says why a connection failed", f"FAIL CONNECT localhost:{dead}: " in log, True)
+    check("proxy log says the upstream closed, and the bytes each way",
+          bool(re.search(rf"END CONNECT localhost:{cut}: remote closed; {len(CUT)} bytes down, {len(ask)} up, [0-9.]+ s$", log, re.M)), True)
+    check("proxy log says the upstream reset the connection",
+          bool(re.search(rf"END CONNECT localhost:{rst}: remote error: .*reset.*; 0 bytes down, {len(ask)} up, ", log)), True)
+    check("proxy log says the client closed a tunnel it sent nothing through, and no connection in work was dropped",
+          (bool(re.search(rf"END CONNECT 127\.0\.0\.1:{cut}: client closed; 0 bytes down, 0 up, ", log)), "Task was destroyed" in log), (True, False))
+    check("proxy log says how a plain HTTP connection ended, the request among its bytes up",
+          bool(re.search(rf"END HTTP localhost:{port}: (remote|client) closed; \d+ bytes down, {len(http(f'localhost:{port}'))} up, ", log)), True)
     upstream.close()
     await upstream.wait_closed()
 
