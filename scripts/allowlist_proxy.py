@@ -73,6 +73,12 @@ def short(value) -> str:
     return text if len(text) <= MAX_LOGGED_VALUE else text[:MAX_LOGGED_VALUE] + "...(truncated)"
 
 
+def why(error: BaseException) -> str:
+    """Why a connection could not be opened: printable, short enough for a status line and the log."""
+    text = str(error) or f"no answer in {CONNECT_TIMEOUT:g} s"   # a timeout of ours carries no text
+    return re.sub(r"[^ -~]", "?", text)[:MAX_LOGGED_VALUE]
+
+
 async def pipe(reader, writer):
     """Copy until EOF, then half-close the far side so it sees the EOF too.
 
@@ -228,6 +234,8 @@ async def open_checked(host: str, port: int):
         infos = await loop.getaddrinfo(lookup, port, type=socket.SOCK_STREAM)
     except UnicodeError as e:          # an empty or over-long label: not a name that can resolve
         raise OSError(f"not a resolvable name: {e}") from None
+    except socket.gaierror as e:
+        raise OSError(f"lookup failed: {e}") from None
     usable = [(fam, sa[0]) for fam, _, _, _, sa in infos if not address_refused(sa[0])]
     if not usable:
         raise PermissionError(", ".join(sorted({sa[0] for *_, sa in infos})) or "no address")
@@ -237,7 +245,7 @@ async def open_checked(host: str, port: int):
             return await asyncio.wait_for(asyncio.open_connection(addr, port, family=fam), CONNECT_TIMEOUT)
         except (OSError, asyncio.TimeoutError) as e:
             last = e
-    raise OSError(str(last))
+    raise OSError(f"connect failed: {why(last)}")
 
 
 async def _reject(writer, status: bytes):
@@ -286,8 +294,10 @@ async def handle_client(reader, writer, allowlist):
                 log(f"DENY CONNECT {host[:MAX_LOGGED_VALUE]}:{port} resolves to {str(e)[:MAX_LOGGED_VALUE]} (peer={peer})")
                 await _reject(writer, b"403 Forbidden")
                 return
-            except (OSError, asyncio.TimeoutError):
-                await _reject(writer, b"502 Bad Gateway")
+            except (OSError, asyncio.TimeoutError) as e:
+                # The reason goes into the status line: a client reports that line and nothing else.
+                log(f"FAIL CONNECT {host}:{port}: {why(e)} (peer={peer})")
+                await _reject(writer, f"502 Bad Gateway: {why(e)}".encode("ascii"))
                 return
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
@@ -320,8 +330,10 @@ async def handle_client(reader, writer, allowlist):
                 log(f"DENY HTTP {host[:MAX_LOGGED_VALUE]}:{port} resolves to {str(e)[:MAX_LOGGED_VALUE]} (peer={peer})")
                 await _reject(writer, b"403 Forbidden")
                 return
-            except (OSError, asyncio.TimeoutError):
-                await _reject(writer, b"502 Bad Gateway")
+            except (OSError, asyncio.TimeoutError) as e:
+                # The reason goes into the status line: a client reports that line and nothing else.
+                log(f"FAIL HTTP {host}:{port}: {why(e)} (peer={peer})")
+                await _reject(writer, f"502 Bad Gateway: {why(e)}".encode("ascii"))
                 return
             remote_writer.write(headers)
             await remote_writer.drain()
