@@ -213,10 +213,10 @@ async def e2e():
               await talk(sock, connect(f"localhost.:{port}")), "HTTP/1.1 200 Connection Established")
         check("e2e plain HTTP by IP literal reaches upstream",
               await talk(sock, http(f"127.0.0.1:{port}")), "HTTP/1.1 200 OK")
-        check("e2e plain HTTP under pattern is let through to the lookup",
-              await talk(sock, http(f"x.pat.invalid:{port}")), "HTTP/1.1 502 Bad Gateway")
-        check("e2e CONNECT under pattern is let through to the lookup",
-              await talk(sock, connect(f"a.b.pat.invalid:{port}")), "HTTP/1.1 502 Bad Gateway")
+        check("e2e plain HTTP under pattern is let through to the lookup, and the 502 says it failed",
+              (await talk(sock, http(f"x.pat.invalid:{port}"))).startswith("HTTP/1.1 502 Bad Gateway: lookup failed: "), True)
+        check("e2e CONNECT under pattern is let through to the lookup, and the 502 says it failed",
+              (await talk(sock, connect(f"a.b.pat.invalid:{port}"))).startswith("HTTP/1.1 502 Bad Gateway: lookup failed: "), True)
         check("e2e CONNECT to the apex of a pattern denied",
               await talk(sock, connect(f"pat.invalid:{port}")), "HTTP/1.1 403 Forbidden")
         check("e2e CONNECT to an address under a pattern denied",
@@ -246,10 +246,11 @@ async def e2e():
         check("e2e CONNECT tunnel carries a request and its response",
               await tunnel(sock, f"localhost:{port}", b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"), "upstream")
         dead = closed_port()
-        check("e2e CONNECT to an allowed host that does not answer is a 502",
-              await talk(sock, connect(f"localhost:{dead}")), "HTTP/1.1 502 Bad Gateway")
-        check("e2e plain HTTP to an allowed host that does not answer is a 502",
-              await talk(sock, http(f"localhost:{dead}")), "HTTP/1.1 502 Bad Gateway")
+        refused = await talk(sock, connect(f"localhost:{dead}"))
+        check("e2e CONNECT to an allowed host that does not answer is a 502 that says why",
+              (refused.startswith("HTTP/1.1 502 Bad Gateway: "), "Connect call failed" in refused), (True, True))
+        check("e2e plain HTTP to an allowed host that does not answer is a 502 that says why",
+              (await talk(sock, http(f"localhost:{dead}"))).startswith("HTTP/1.1 502 Bad Gateway: "), True)
         many = await asyncio.gather(*(talk(sock, http(f"localhost:{port}")) for _ in range(25)))
         check("e2e 25 requests at once all answered", sorted(set(many)), ["HTTP/1.1 200 OK"])
         mixed = await asyncio.gather(*(talk(sock, connect(f"evil-localhost:{port}")) if i % 2 else
@@ -264,6 +265,7 @@ async def e2e():
     # The wrappers build their denied-host summary from these lines.
     check("proxy log names the denied host", f"DENY CONNECT evil-localhost:{port}" in log, True)
     check("proxy log names the allowed host", f"ALLOW CONNECT localhost:{port}" in log, True)
+    check("proxy log says why a connection failed", f"FAIL CONNECT localhost:{dead}: " in log, True)
     upstream.close()
     await upstream.wait_closed()
 
