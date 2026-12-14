@@ -664,7 +664,8 @@ that come from somewhere else.
   bound read-write). Run it from a project directory.
 - Multi-node workers are on the node's own network, not limited (see "Multi-node jobs"). Tested
   on whole nodes, two at a time, with either wrapper: L4, A100, RTX 6000, and H200 with
-  `--host-net --ib`. Through `csub submit --nodes`: two H100 nodes with either wrapper and four
-  L4 nodes. Not run: B300, or other jobs sharing the node.
+  `--host-net --ib`. Through `csub submit --nodes`: two H100 nodes with either wrapper, four
+  L4 nodes, and two B300 nodes with `sandbox-run.sh` (`torchrun`, NCCL over InfiniBand on all 16
+  GPUs). Not run: B300 with `podman-run.sh`, or other jobs sharing the node.
 - Not tested: a fresh `claude auth login` combined with the one-shot or loop modes.
 
