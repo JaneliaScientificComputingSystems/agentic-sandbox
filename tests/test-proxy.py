@@ -4,7 +4,8 @@
 Unlike test-bwrap.sh / test-podman.sh these need no cluster, no bwrap and no
 network: a throwaway HTTP "upstream" is started on 127.0.0.1, the proxy is
 started on a Unix socket in a temp dir, and requests are sent to the proxy
-directly (the same bytes relay.py would hand it from inside a sandbox).
+directly (the same bytes relay.py would hand it from inside a sandbox); the
+half-closed client goes through relay.py itself.
 
     python3 tests/test-proxy.py
 """
@@ -21,6 +22,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROXY = os.path.join(HERE, "..", "scripts", "allowlist_proxy.py")
+RELAY = os.path.join(HERE, "..", "scripts", "relay.py")
 
 spec = importlib.util.spec_from_file_location("allowlist_proxy", PROXY)
 proxy_mod = importlib.util.module_from_spec(spec)
@@ -151,8 +153,25 @@ def start_proxy(sock, allowlist):
     raise RuntimeError("proxy socket never appeared")
 
 
+def start_relay(sock):
+    """relay.py in front of the proxy's socket, as a sandbox has it: the process and its port."""
+    port = closed_port()
+    proc = subprocess.Popen([sys.executable, RELAY, "127.0.0.1", str(port), sock])
+    for _ in range(100):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                return proc, port
+        time.sleep(0.05)
+    raise RuntimeError("relay never listened")
+
+
+def dial(where):
+    """A connection to the proxy: the path of its socket, or the port of a relay in front of it."""
+    return asyncio.open_connection("127.0.0.1", where) if isinstance(where, int) else asyncio.open_unix_connection(where)
+
+
 async def talk(sock, request: bytes) -> str:
-    reader, writer = await asyncio.open_unix_connection(sock)
+    reader, writer = await dial(sock)
     writer.write(request)
     await writer.drain()
     try:
@@ -235,7 +254,7 @@ async def start_waiting_upstream(asked: asyncio.Event, release: asyncio.Event):
 
 async def half_closed(sock, hostport: str, request: bytes) -> str:
     """CONNECT, send a request, close the sending side only, read to the end: the last line that came."""
-    reader, writer = await asyncio.open_unix_connection(sock)
+    reader, writer = await dial(sock)
     writer.write(f"CONNECT {hostport} HTTP/1.1\r\nHost: {hostport}\r\n\r\n".encode())
     await writer.drain()
     try:
@@ -334,16 +353,20 @@ async def e2e():
         for server in (cutting, resetting):
             server.close()
             await server.wait_closed()
-        # A client that has closed its sending side waits for its answer while other requests pass.
+        # A client that has closed its sending side waits for its answer while other requests pass,
+        # through the relay as a sandboxed client reaches the proxy.
+        relay, hop = start_relay(sock)
         asked, release = asyncio.Event(), asyncio.Event()
         waiting = await start_waiting_upstream(asked, release)
-        late = asyncio.ensure_future(half_closed(sock, f"localhost:{waiting.sockets[0].getsockname()[1]}", ask))
+        late = asyncio.ensure_future(half_closed(hop, f"localhost:{waiting.sockets[0].getsockname()[1]}", ask))
         await asyncio.wait_for(asked.wait(), 3)
-        many = await asyncio.gather(*(talk(sock, http(f"localhost:{port}")) for _ in range(25)))
+        many = await asyncio.gather(*(talk(hop, http(f"localhost:{port}")) for _ in range(25)))
         check("e2e 25 requests at once all answered", sorted(set(many)), ["HTTP/1.1 200 OK"])
         release.set()
         check("e2e a client that closed its sending side still gets an answer that comes after other traffic",
               await late, "late")
+        relay.terminate()
+        relay.wait()
         waiting.close()
         await waiting.wait_closed()
         mixed = await asyncio.gather(*(talk(sock, connect(f"evil-localhost:{port}")) if i % 2 else
