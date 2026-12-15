@@ -945,10 +945,10 @@ CSUB_PID=""
 # ---- The per-job record -----------------------------------------------------------------------
 # What the sandboxed command reached, kept where it cannot touch it: every host the proxy allowed,
 # refused or could not reach, with the time, how each connection ended, and the csub jobs
-# recorded while the sandbox ran. One
-# small file per run under ~/.agentic-sandbox/records/<date>/, written at exit, and only when there is something
-# to record (a run without --allow and --csub has nothing). $HOME is not bound into the sandbox,
-# so a later run cannot rewrite an earlier record. SANDBOX_RECORD=off turns it off.
+# recorded while the sandbox ran. One small file per run under ~/.agentic-sandbox/records/<date>/,
+# written at exit, and only when there is something to record (a run without --allow and --csub
+# has nothing). $HOME is not bound into the sandbox, so a later run cannot rewrite an earlier
+# record. SANDBOX_RECORD=off turns it off.
 # Records older than 30 days are removed when a new one is written (SANDBOX_RECORD_DAYS; 0 keeps all).
 record_csub_jobs() {  # ids of the csub jobs recorded since this sandbox started (best effort)
   local policy="$HOME/.config/csub/broker.toml" state w prev=""

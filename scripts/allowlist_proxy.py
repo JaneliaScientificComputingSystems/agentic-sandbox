@@ -92,12 +92,12 @@ async def pipe(reader, writer, source: str, sink: str, ended: list) -> int:
     `<sink> error: ...` for a failed write. Of a connection's two directions
     the one that ends first says which side ended the connection.
     """
-    copied, how = 0, f"{source} closed"
+    copied, how, failed = 0, f"{source} closed", False
     while True:
         try:
             data = await reader.read(65536)
         except OSError as e:
-            how = f"{source} error: {why(e)}"
+            how, failed = f"{source} error: {why(e)}", True
             break
         if not data:
             break
@@ -105,12 +105,12 @@ async def pipe(reader, writer, source: str, sink: str, ended: list) -> int:
             writer.write(data)
             await writer.drain()
         except OSError as e:
-            how = f"{sink} error: {why(e)}"
+            how, failed = f"{sink} error: {why(e)}", True
             break
         copied += len(data)
     ended.append(how)
     try:
-        if how.endswith(" closed"):
+        if not failed:
             if writer.can_write_eof():
                 writer.write_eof()
             return copied
