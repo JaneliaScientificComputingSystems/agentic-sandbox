@@ -3,6 +3,21 @@
 Newest first. Behaviour changes only; see `git log` for everything else, including the test results
 behind each change.
 
+## 2026-12-15
+
+- **A 502 from the proxy says why** (both wrappers). When the proxy cannot open a connection to
+  an allowed host, the reason is in the status line (`502 Bad Gateway: lookup failed: ...`,
+  `connect failed: ...`, `no answer in 30 s`), which is the part a client puts into its error,
+  and in a `FAIL` line of the proxy's log.
+- **The per-job record says which connections failed and how each one ended** (both wrappers).
+  Beside `ALLOW`, `DENY` and `BAD` it keeps the `FAIL` lines and one `END` line per connection:
+  the side that closed it or the error that ended it, the bytes each way and how long it was
+  open. A request that was let through now takes two lines of the record's 5000. A connection
+  still open when the wrapper stops the proxy gets no `END` line.
+- **A connection whose client closed its sending side is kept until it ends** (proxy and relay).
+  A client that sent its request and shut down its sending side could lose an answer that came
+  later: nothing held the connection's task, and Python's garbage collector ended it.
+
 ## 2026-12-14
 
 From a review of the whole repository before the announcement.
