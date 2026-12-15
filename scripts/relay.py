@@ -43,7 +43,16 @@ async def pipe(reader, writer):
         writer.close()
 
 
+# The connections in work. The event loop keeps a task only weakly, and once a client has closed its
+# sending side nothing else holds the task that still waits for the answer: without this set the
+# garbage collector ends such a connection where it stands.
+_handlers = set()
+
+
 async def handle(reader, writer, sock_path):
+    task = asyncio.current_task()
+    _handlers.add(task)
+    task.add_done_callback(_handlers.discard)
     try:
         remote_reader, remote_writer = await asyncio.open_unix_connection(sock_path)
     except OSError as e:
