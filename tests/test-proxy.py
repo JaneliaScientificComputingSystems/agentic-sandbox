@@ -27,6 +27,9 @@ RELAY = os.path.join(HERE, "..", "scripts", "relay.py")
 spec = importlib.util.spec_from_file_location("allowlist_proxy", PROXY)
 proxy_mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proxy_mod)
+spec = importlib.util.spec_from_file_location("relay", RELAY)
+relay_mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(relay_mod)
 
 PASS = 0
 FAIL = 0
@@ -151,18 +154,6 @@ def start_proxy(sock, allowlist):
             raise RuntimeError(f"proxy exited early: {proc.communicate()[1]}")
         time.sleep(0.05)
     raise RuntimeError("proxy socket never appeared")
-
-
-def start_relay(sock):
-    """relay.py in front of the proxy's socket, as a sandbox has it: the process and its port."""
-    port = closed_port()
-    proc = subprocess.Popen([sys.executable, RELAY, "127.0.0.1", str(port), sock])
-    for _ in range(100):
-        with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", port)) == 0:
-                return proc, port
-        time.sleep(0.05)
-    raise RuntimeError("relay never listened")
 
 
 def dial(where):
@@ -355,7 +346,8 @@ async def e2e():
             await server.wait_closed()
         # A client that has closed its sending side waits for its answer while other requests pass,
         # through the relay as a sandboxed client reaches the proxy.
-        relay, hop = start_relay(sock)
+        relay = await asyncio.start_server(lambda r, w: relay_mod.handle(r, w, sock), "127.0.0.1", 0)
+        hop = relay.sockets[0].getsockname()[1]
         asked, release = asyncio.Event(), asyncio.Event()
         waiting = await start_waiting_upstream(asked, release)
         late = asyncio.ensure_future(half_closed(hop, f"localhost:{waiting.sockets[0].getsockname()[1]}", ask))
@@ -365,10 +357,9 @@ async def e2e():
         release.set()
         check("e2e a client that closed its sending side still gets an answer that comes after other traffic",
               await late, "late")
-        relay.terminate()
-        relay.wait()
-        waiting.close()
-        await waiting.wait_closed()
+        for server in (relay, waiting):
+            server.close()
+            await server.wait_closed()
         mixed = await asyncio.gather(*(talk(sock, connect(f"evil-localhost:{port}")) if i % 2 else
                                        talk(sock, http(f"localhost:{port}")) for i in range(20)))
         check("e2e allowed and denied requests interleaved keep their own answers",
