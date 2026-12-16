@@ -253,10 +253,11 @@ mkdir -p "$PROJECT"
    options you used there (`--rw`, `--ro`, `--allow`, limits) on this command line.
 
 2. `LAPTOP`: make a key for the agent only. It has no passphrase, because the agent must use it
-   unattended; the key line in step 4 is what limits it.
+   unattended; the key line in step 4 is what limits it. Earlier versions of this step made an
+   Ed25519 key; such a key keeps working and need not be replaced.
 
 ```bash
-ssh-keygen -t ed25519 -N '' -C agent-cluster -f ~/.ssh/agent_cluster
+ssh-keygen -t rsa -b 4096 -N '' -C agent-cluster -f ~/.ssh/agent_cluster
 ```
 
 3. `LAPTOP`: add an alias to `~/.ssh/config`, with your cluster user name, and copy the public half of

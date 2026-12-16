@@ -5,7 +5,7 @@
 # node: no sandbox, and work on a node where none is allowed. Give the agent its own key and
 # pin that key to this script in ~/.ssh/authorized_keys:
 #
-#   command="/path/to/agentic-sandbox/scripts/ssh-entry.sh --project /groups/lab/proj",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... agent
+#   command="/path/to/agentic-sandbox/scripts/ssh-entry.sh --project /groups/lab/proj",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-rsa AAAA... agent
 #
 # Whatever the agent then sends (`ssh janelia-agent '<command>'`) never runs on the login node. This
 # script submits it as an interactive LSF job (`bsub -I`) whose command is sandbox-run.sh
